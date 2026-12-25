@@ -1,0 +1,161 @@
+"""UBA1/UBA2 little-endian transport framing. Use equally for files and ordered streams."""
+import struct
+import zlib
+from ..model import Capture, Packet, Notice, SPEEDS, FilteredSpan
+
+HEADER = struct.Struct("<4sHHQQQIIQQII")
+RECORD = struct.Struct("<QQBBHHH")
+SPAN = struct.Struct("<QQQIIII")
+BLOCK_SIZE = 65536
+LAST = 1
+EVENTS = ("packet", "gap", "reset", "filtered", "truncated", "mark", "clock_loss")
+
+
+def validate_span(seq, ticks, span):
+    n = span.packets
+    mask = int(span.sof > 0) | (int(span.lpm_nyet > 0) << 1)
+    if (not seq or not n or span.last_seq != seq+n-1
+            or span.last_tick-ticks < n-1
+            or span.wire_bytes != 3*span.sof + 7*span.lpm_nyet
+            or span.generation != 1 or span.reasons != mask):
+        raise ValueError("invalid filtered interval")
+
+
+def _encode(obj, version):
+    if isinstance(obj, Packet):
+        if not obj.raw or obj.speed not in SPEEDS.values():
+            raise ValueError("invalid packet")
+        body, kind, speed, flags = obj.raw, 0, obj.speed, int(obj.rx_error)
+    elif version == 2 and obj.reason == "filtered":
+        if not isinstance(obj.detail, FilteredSpan):
+            raise ValueError("missing filtered interval")
+        validate_span(obj.seq, obj.ticks, obj.detail)
+        body, kind, speed, flags = SPAN.pack(*obj.detail), 3, 0, 0
+    else:
+        if isinstance(obj.detail, FilteredSpan):
+            raise ValueError("filtered intervals require UBA2")
+        body, kind = obj.detail.encode("utf-8"), EVENTS.index(obj.reason)
+        if not kind:
+            raise ValueError("invalid notice")
+        speed = flags = 0
+    if len(body) + RECORD.size > BLOCK_SIZE - HEADER.size:
+        raise ValueError("record cannot fit in one block")
+    return RECORD.pack(obj.ticks, obj.seq, kind, speed, flags, len(body), 0) + body + bytes(-len(body) % 8)
+
+
+def blocks(capture, version=None):
+    if version is None:
+        version = capture.version
+    if version not in (1, 2):
+        raise ValueError("unknown UBA version")
+    magic = b"UBA2" if version == 2 else b"UBA1"
+    if capture.hz <= 0:
+        raise ValueError("invalid timebase")
+    buf = bytearray()
+    index = count = first = last = 0
+
+    def seal(flags):
+        h = HEADER.pack(magic, version, HEADER.size, capture.run, index, capture.hz,
+                        len(buf), count, first, last, flags, 0)[:-4]
+        return h + struct.pack("<I", zlib.crc32(buf, zlib.crc32(h))) + buf
+
+    for item in capture.records:
+        record = _encode(item, version)
+        if len(buf) + len(record) + HEADER.size > BLOCK_SIZE:
+            yield seal(0)
+            index += 1
+            count = 0
+            buf.clear()
+        if not count:
+            first = item.seq
+        last = item.seq
+        buf.extend(record)
+        count += 1
+    yield seal(LAST)
+
+
+def _exact(stream, size):
+    data = bytearray()
+    while len(data) < size:
+        part = stream.read(size - len(data))
+        if not part:
+            raise ValueError("truncated UBA block or missing LAST")
+        data.extend(part)
+    return bytes(data)
+
+
+def decode_block(h, buf):
+    """Validate a complete header/body pair from disk or an ordered link."""
+    if len(h) != HEADER.size or len(buf) > BLOCK_SIZE-HEADER.size:
+        raise ValueError("invalid UBA block size")
+    magic, version, size, run, index, hz, length, count, first, last, flags, crc = HEADER.unpack(h)
+    if ((magic, version) not in ((b"UBA1", 1), (b"UBA2", 2))
+            or size != HEADER.size or length != len(buf) or flags & ~LAST or not hz):
+        raise ValueError("unsupported UBA header")
+    if zlib.crc32(buf, zlib.crc32(h[:-4])) != crc:
+        raise ValueError("block %d CRC mismatch" % index)
+    records, pos = [], 0
+    while pos < len(buf):
+        if len(buf) - pos < RECORD.size:
+            raise ValueError("short record header")
+        tick, seq, kind, speed, f, n, aux = RECORD.unpack_from(buf, pos)
+        pos += RECORD.size
+        end = pos + n
+        padded = end + (-n % 8)
+        if padded > len(buf) or any(buf[end:padded]) or aux or kind >= len(EVENTS):
+            raise ValueError("invalid record")
+        data = buf[pos:end]
+        if not kind:
+            if not n or speed not in SPEEDS.values() or f & ~1:
+                raise ValueError("bad packet record")
+            records.append(Packet(seq, tick, data, speed, bool(f)))
+        else:
+            if speed or f:
+                raise ValueError("bad event flags")
+            if version == 2 and kind == 3:
+                if len(data) != SPAN.size:
+                    raise ValueError("bad filtered interval size")
+                detail = FilteredSpan(*SPAN.unpack(data))
+                validate_span(seq, tick, detail)
+                if detail.last_tick // hz != tick // hz:
+                    raise ValueError("filtered interval crosses PL second")
+            else:
+                detail = data.decode("utf-8")
+            records.append(Notice(seq, tick, EVENTS[kind], detail))
+        pos = padded
+    if count != len(records) or (count and (records[0].seq, records[-1].seq) != (first, last)):
+        raise ValueError("record directory mismatch")
+    if not count and (not flags or first or last):
+        raise ValueError("invalid empty block")
+    return run, index, hz, flags, records, version
+
+
+def _next(stream):
+    h = _exact(stream, HEADER.size)
+    length = HEADER.unpack(h)[6]
+    if length > BLOCK_SIZE - HEADER.size:
+        raise ValueError("oversized block")
+    return decode_block(h, _exact(stream, length))
+
+
+def read(stream):
+    first = _next(stream)
+
+    def items():
+        expected = 0
+        block = first
+        while True:
+            run, idx, hz, flags, records, version = block
+            if version != first[5]:
+                raise ValueError("UBA version changed")
+            if run != first[0] or hz != first[2] or idx < expected:
+                raise ValueError("run, timebase or ordering changed")
+            if idx > expected:
+                yield Notice(records[0].seq if records else 0, records[0].ticks if records else 0,
+                             "gap", "missing blocks %d..%d" % (expected, idx-1))
+            yield from records
+            if flags & LAST:
+                return
+            expected = idx + 1
+            block = _next(stream)
+    return Capture(first[0], first[2], items(), first[5])

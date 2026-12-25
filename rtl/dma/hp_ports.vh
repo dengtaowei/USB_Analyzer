@@ -1,0 +1,17 @@
+wire [31:0] hp_addr;
+ wire [63:0] hp_data;
+ wire [1:0] hp_resp;
+ wire hp_av,hp_ar,hp_v,hp_l,hp_r,hp_bv,hp_br;
+ system_ps7_0 ps(
+  .S_AXI_HP0_ACLK(clk),
+  .S_AXI_HP0_AWADDR(hp_addr),.S_AXI_HP0_AWVALID(hp_av),.S_AXI_HP0_AWREADY(hp_ar),
+  .S_AXI_HP0_AWSIZE(3'd3),.S_AXI_HP0_AWLEN(4'd15),.S_AXI_HP0_AWBURST(2'b01),
+  .S_AXI_HP0_AWLOCK(2'd0),.S_AXI_HP0_AWCACHE(4'b0011),.S_AXI_HP0_AWPROT(3'd0),
+  .S_AXI_HP0_AWID(6'd0),.S_AXI_HP0_AWQOS(4'd0),.S_AXI_HP0_WID(6'd0),
+  .S_AXI_HP0_WDATA(hp_data),.S_AXI_HP0_WSTRB(8'hff),.S_AXI_HP0_WLAST(hp_l),
+  .S_AXI_HP0_WVALID(hp_v),.S_AXI_HP0_WREADY(hp_r),.S_AXI_HP0_WRISSUECAP1_EN(1'b0),
+  .S_AXI_HP0_BRESP(hp_resp),.S_AXI_HP0_BVALID(hp_bv),.S_AXI_HP0_BREADY(hp_br),
+  .S_AXI_HP0_ARVALID(1'b0),.S_AXI_HP0_RREADY(1'b1),.S_AXI_HP0_RDISSUECAP1_EN(1'b0),
+  .S_AXI_HP0_ARADDR(32'd0),.S_AXI_HP0_ARBURST(2'b01),.S_AXI_HP0_ARCACHE(4'd0),
+  .S_AXI_HP0_ARID(6'd0),.S_AXI_HP0_ARLEN(4'd0),.S_AXI_HP0_ARLOCK(2'd0),
+  .S_AXI_HP0_ARPROT(3'd0),.S_AXI_HP0_ARQOS(4'd0),.S_AXI_HP0_ARSIZE(3'd3),

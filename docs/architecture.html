@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通用 USB 协议分析仪 · 架构评审</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f5;color:#122b40;font:15px/1.6 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+main{max-width:1500px;margin:auto;padding:24px 36px 42px}header,nav,.buttons,.metric,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,nav{justify-content:space-between}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:.5px}h2{font-size:20px}
+small{font:600 13px Consolas,monospace;color:#477280;letter-spacing:1.5px}a{color:#075f7d;text-decoration:none}
+.sheet,article{background:white;border:1px solid #d0dce3;border-radius:14px;overflow:hidden}nav{margin:16px 0 12px}
+button,select{font:inherit;cursor:pointer;border:1px solid #bacbd7;border-radius:7px;padding:5px 13px;background:white;color:#234258}
+button[aria-pressed="true"]{background:#143b55;color:white;border-color:#143b55}button:focus-visible,button:hover{outline:2px solid #21a998;outline-offset:2px}
+.sheet{overflow-x:auto}svg{width:100%;display:block;min-width:1040px}svg text{font-family:"Microsoft YaHei",sans-serif;fill:#13334a}
+svg .h{font-size:18px;font-weight:700}svg .s{font-size:14px;fill:#446174}svg .tag{font-size:13px;font-family:Consolas,monospace;font-weight:700}
+svg .box,.link{cursor:pointer}.box rect{stroke-width:1.3px}.box:hover rect,.box:focus rect{stroke-width:3px}
+.hint{display:flex;gap:20px;padding:12px 20px;background:#102e44;color:#e1eff5;align-items:center;min-height:64px}.hint strong{white-space:nowrap;color:#78e4c6}
+.grid{display:grid;grid-template-columns:1.16fr 1fr;gap:18px;margin-top:20px}article{padding:22px}article p{margin-top:10px}
+.metric{margin-top:18px;gap:20px}.metric b{display:block;font:600 24px Consolas,monospace;color:#056f66}.note{font-size:14px;color:#516a7b}
+.row{margin-top:14px}.explain{padding:12px;background:#eff7f6;border-left:3px solid #198474;min-height:80px}
+@media(max-width:980px){.grid{grid-template-columns:1fr}main{padding:16px}.hint{display:block}}
+@media print{body{background:white}main{padding:0}svg{min-width:0}article{break-inside:avoid}.grid{display:block}button[aria-pressed=false]{display:none}}
+table{font-size:14px;width:100%;border-collapse:collapse;text-align:left}th,td{padding:6px;border-bottom:1px solid #dce5ed}th{background:#edf3f7;position:sticky;top:0}#filters{scroll-margin-top:10px}#rows{max-height:220px;overflow:auto;margin-top:12px}.legend{margin-top:14px;padding:14px 20px;border:1px solid #d0dce3;background:#fff;border-radius:10px}.legend b{color:#175879}code{overflow-wrap:anywhere}#observed{color:#00665a;font-weight:bold}</style>
+<main>
+<header><div><small>ZYNQ-7020　/　USB3300　/　USB 2.0　　·　　系统架构评审稿 04</small><h1>通用 USB 协议分析仪</h1></div>
+<div class="buttons"><a href="dma.md">连续采集 ↗</a>　<a href="ps-usb0.md">USB0 接线与测试 ↗</a>　<a href="#filters">过滤示例 ↓</a>　<a href="filters.md">Packet 过滤引擎 ↗</a>　<a href="extensions.md">扩展接口 ↗</a>　<a href="architecture.md">完整架构 ↗</a></div></header>
+<nav><p>PS USB0 支持连续采集与快照。PL 经 HP0 写入 64 MiB 环，网口预留。</p><div id="modes" class="buttons">
+<button aria-pressed="false">PL 千兆网 · 预留</button><button aria-pressed="false">PS 千兆网 · 预留</button><button aria-pressed="false">离线短测</button><button aria-pressed="true">PS USB0 · 主路径</button></div></nav>
+<div class="sheet"><svg id="map" viewBox="0 0 1400 621" aria-label="USB 直通与监听、PL 采集、DDR 缓冲、上传及电脑分析架构"></svg>
+<div class="hint" aria-live="polite"><strong id="topic">设计原则</strong><span id="help"></span></div></div>
+<div class="legend"><b>解析插件</b>　在线和回放共用 <code>--plugin 模块名:工厂函数</code>。已验证 BOT 签名和 SETUP 请求解析。HID、CDC、UAC 与接口自动绑定留待扩展。</div>
+<div class="grid">
+<article id="filters"><h2>Packet 过滤示例 · 真实 USB 抓包</h2>
+<p>从 4,998 个高速 U 盘包中提取 24 个有效零载荷 DATA。逐步加入事务条件，查看剩下哪些包。</p>
+<div class="row" id="cases"><button>零载荷</button><button>加 IN</button><button>加 IN 和非 EP0</button></div>
+<p id="observed" aria-live="polite"></p>
+<div id="rows"></div>
+<p class="note">本页只重放预先提取的候选。端点和方向来自关联 Token。DATA 后可能是 NAK，不能据此计算成功传输数。</p>
+<p><a href="filters.md">查看通用规则、动作和时序触发设计 ↗</a></p></article>
+<article><h2>上传停顿时，DDR 能撑多久</h2>
+<p class="note">按空环和实际 DDR 写入率估算上限。页大小为 4 KiB，输入速率需计入记录头、填充和过滤区间。USB0 的归档速率可能不同。</p>
+<div class="row"><label>记录率 <select id="rate"><option value=".448">0.448 MB/s · 轻负载</option><option value="5">5 MB/s</option><option value="30">30 MB/s</option><option value="60">60 MB/s</option><option value="100">100 MB/s</option></select></label>
+<label>DDR <select id="mem"><option>32</option><option selected>64</option><option>128</option><option>256</option></select> MiB</label></div>
+<div class="metric"><div><b id="seconds"></b>停传缓冲上限</div><div><b id="bytes"></b>10 s 写入量</div><div><b id="net"></b>等效写入带宽</div></div>
+<p class="note">当前 DDR 是待消费队列。单独的触发历史环尚未接入。实际余量与已经占用的页数有关。</p>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);
+const colors=[['#edf5f7','#799eae','#2c596d'],['#e8f7f2','#249d86','#076957'],['#edf3ff','#7294cd','#244c95'],['#fff5e8','#d7a150','#8a5519']];
+const info=[
+['被测总线','一条直连链路同时捕获双向传输，覆盖控制、批量、中断和等时。被测 Host 是唯一 VBUS 电源。监听前拔掉 JP1，使用专用被动监听镜像。'],
+['USB3300','复用已断开 RESET 的转接板。V6 设为高阻。检查 PHY ID、非驱动模式与 OTG 控制位，先按 FS、HS 分别验证，速率转换盲区单独标记。'],
+['ULPI 接收','60 MHz 同步采集 DIR、NXT、DATA。RXCMD 用于判定包结束和错误。连续归档保留包与区间，未逐拍存储 RXCMD。'],
+['时间戳与序号','在首字节锁存 ULPI 域 48 位 tick。PL 累计原始包数，PS 按留存、汇总及损失分配 64 位包号。'],
+['Packet 过滤引擎','RAW 默认全量通过。IDLE 在 FIFO 前汇总稳定的 SOF 与重复 LPM NYET。其余原包交给电脑执行 JSON 规则。'],
+['HP0 DMA 写入','每 16 拍组成一个 64 位 AXI3 突发。整页写成功才提交，PS 通过 GP0 轮询。'],
+['DDR 待消费队列','64 MiB，共 16,384 页，每页 4 KiB。环满时停止覆盖，FIFO 溢出按损失包数报告 GAP。'],
+['PS 控制','PS 管理运行状态与 DDR 页，独立的页解码器通过回调交付归档块。在线规则与解码插件在 PC 子进程中执行。'],
+['导出路径',''],
+['传输协议',''],
+['物理出口',''],
+['接收与归档','按运行号和块号校验 CRC 与结束标志。UBA2 区分完整包、汇总区间和 GAP，逐秒统计可从归档重建。'],
+['包解析','校验 PID、CRC5、CRC16。限制 Token 关联范围，遇到 GAP 或汇总区间清除关联。完整传输重组尚待实现。'],
+['分析流水线','同一条流水线接收不可变的包与事件，分派给规则、观察插件及导出器。禁用插件不改变基础统计。'],
+['查询与导出','对包、事务、时间窗和错误做筛选，导出 PCAPNG、CSV、JSON。插件输出关联原始包号，禁用插件时基础统计保持一致。'],
+['解析插件','显式加载可信 Python 模块。内置 BOT 识别候选命令，SETUP 示例输出请求与计数。可同时启用多个插件。']
+];
+const modes=[
+[['MM2S 读块','按已提交描述符读取','PS 只提交完整块的地址与长度，PL 从 DDR 读出。保留未确认块供有限重传。'],['PL 分片与重传','块号 · 偏移 · 校验','Ubuntu 按块确认。链路出现乱序时先重排，缺片按范围请求重发，超出 DDR 保留范围则明确报 GAP。'],['GE_PL 千兆口','UDP · MAC · RGMII','预留底板 GE_PL。PL 处理以太网、ARP、IPv4、UDP 和 MDIO。控制与确认经接收邮箱交给 PS。需补 RGMII 约束和并行干扰实测。']],
+[['PS 映射缓冲','完成通知 · 缓存同步','PS 从已完成的 DMA 缓冲读取。与主路径共用块格式和分析程序。'],['Linux 发送服务','TCP · 应用层确认','使用 TCP 传送整块。断线重连仍按块号恢复，防止接收端未持久化的数据消失。'],['GE_PS 千兆口','PS GEM · Linux 驱动','切换到 PS 网口后可单独验证 PL 网口干扰。当前工程没有打开 GEM，需要重新配置 PS7 和设备树。']],
+[['冻结采集','停止封块 · 清点计数','DDR 采用满停模式。停止后等待写完成，冻结块目录，保存计数器快照。'],['只读快照','块目录 · 运行信息','先检查地址和长度，仅导出分析仪专用区域。数据未写完或保留时间不足必须标明。'],['JTAG 离线导出','短测 · 先停后读','无需先实现网口。用于验证短时传输及启动异常。实际采集前先评估枚举与等待时长，不能承担连续采集。']],
+[['PS 消费已提交页','UBA1 / UBA2','PS 从 DDR 读取带时间戳的记录，封装 UBA1 或 UBA2、计算 CRC32 并发送。'],['FunctionFS · WinUSB','Bulk IN · 背压管理','Windows 发出 REC1 或 REC2 后持续接收归档块。GET1 读取冻结快照。两者都校验 CRC 和结束标志。'],['USB_Slave Type-C','USB3320 · P4 选路','与 J4 外部 USB3300 独立。底板四个 USB-A 经 GL850G 共用这一路 PS USB0，仅在 Host 选路下使用。']]
+];
+const pick=(id,i)=>[...$(id).children].forEach((el,j)=>el.setAttribute('aria-pressed',i===j));
+function show(name,desc){$('topic').textContent=name;$('help').textContent=desc}
+function render(m){
+ pick('modes',m);
+ const arr=modes[m];arr.forEach((a,i)=>info[i+8]=[a[0],a[2]]);
+ let s='<defs><marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#3c6378"/></marker></defs>';
+ function txt(x,y,t,css='s',a='middle',color=''){return '<text x="'+x+'" y="'+y+'" class="'+css+'" text-anchor="'+a+'" style="fill:'+color+'">'+t+'</text>'}
+ function line(p,other=''){s+='<path d="'+p+'" fill="none" stroke="#3c6378" stroke-width="2.1" marker-end="url(#end)" '+other+'/>'}
+ const x=[270,518,766,1014,1262];
+ function box(i,y,title,sub,k,id){let c=colors[k],cx=x[i];
+ s+='<g data-id="'+id+'" tabindex="0" role="button" aria-label="'+title+'" class="box"><rect x="'+(cx-105)+'" y="'+y+'" width="210" height="76" rx="9" fill="'+c[0]+'" stroke="'+c[1]+'"/>'+txt(cx,y+31,title,'h','middle',c[2])+txt(cx,y+56,sub)+'</g>'}
+ function row(y,n,a,b,k){s+='<rect x="0" y="'+y+'" width="1400" height="128" fill="'+(k%2?'#fcfefe':'#f5f8fb')+'"/>'+txt(22,y+37,n,'tag','start',colors[k][2])+txt(22,y+65,a,'h','start')+txt(22,y+90,b,'s','start')}
+ row(0,'01  USB 2.0','被测链路','单链路 · 双向',0)
+ row(129,'02  FPGA','PL 采集','不可暂停',1)
+ row(258,'03  BUFFER','缓存与上传',m===0?'PL 数据通路':m===1?'PS 数据通路':m===2?'离线模式':'PS USB0',2)
+ row(387,'04  HOST PC','协议分析','可离线重放',3)
+ s+='<g data-id="0" tabindex="0" class="box" role="button"><rect x="165" y="23" width="210" height="60" rx="9" fill="#fff" stroke="#90aab8"/>'+txt(270,48,'USB Host','h')+txt(270,70,'电脑或嵌入式主机')+'<rect x="909" y="23" width="210" height="60" rx="9" fill="#fff" stroke="#90aab8"/>'+txt(1014,48,'USB Device','h')+txt(1014,70,'标准 / 复合 / 私有设备')+'</g>';
+ line('M378 54H906','marker-start="url(#end)"')
+ s+=txt(642,40,'D+ / D− 直通　·　Host 提供 VBUS','h')+'<circle cx="518" cy="54" r="5" fill="#0c8c76"/>'+txt(1262,44,'JP1 拔掉','h','middle','#8a5519')+txt(1262,69,'专用 Analyzer 镜像')
+ line('M518 58V106H270V152');s+=txt(625,110,'被动旁路采样','s','middle','#076957')
+ box(0,155,'USB3300','非驱动模式 · J4',1,1);box(1,155,'ULPI 接收','60 MHz · RXCMD',1,2)
+ box(2,155,'时间戳与原始包','48 位硬件计时 · 扩展为 64 位',1,3);box(3,155,'Packet 过滤引擎','RAW / IDLE 整包筛选',1,4);box(4,155,'记录流与 HP0 DMA','异步 FIFO · DMA · HP0',1,5)
+ line('M1262 232V281');box(4,284,'DDR 待消费队列','64 MiB · 满环保护',2,6)
+ box(3,284,'已提交页队列','页号 · 读写位置',2,7)
+ arr.forEach((a,i)=>box(2-i,284,a[0],a[1],2,i+8))
+ line('M270 361V410');box(0,413,'接收与归档','序号核对 · 缺口检测',3,11);box(1,413,'包解析与关联','SOF · Token · CRC',3,12)
+ box(2,413,'分析流水线','规则 · 事件 · 统计',3,13);box(3,413,'查询与导出','时间线 · 统计 · PCAPNG',3,14);box(4,413,'解析插件 · 可选','BOT / SETUP / 自定义',3,15)
+ line('M766 490V505H1262V491','stroke-dasharray="6 3"')
+ for(let i=0;i<4;i++){let l=x[i]+107,r=x[i+1]-108;line('M'+l+' 193H'+r);line('M'+r+' 322H'+l);if(i<3)line('M'+l+' 451H'+r);else line('M'+r+' 451H'+l,'stroke-dasharray="5 3"')}
+ s+='<g data-id="7" tabindex="0" class="box" role="button"><rect x="16" y="527" width="1368" height="74" fill="#f0f4f9" stroke="#cddce6" rx="10"/>'+txt(34,557,'控制与对时','h','start')+txt(34,581,'独立于数据流','s','start')+txt(310,557,'BenchLink','h')+txt(310,581,'复位 · 命令 · 串口日志')+txt(650,557,'主机 CLI / API','h')+txt(650,581,'就绪检查 · 测试编号 · 标记')+txt(978,557,'PS Linux','h')+txt(978,581,'会话 · 调度 · 缓冲管理')+txt(1247,557,'PL 寄存器','h')+txt(1247,581,'GP0 · 计数器 · 触发')+'</g>';
+ for(let q of ['M437 565H522','M788 565H858','M1090 565H1140'])line(q,'stroke-dasharray="5 4" marker-start="url(#end)"')
+ $('map').innerHTML=s;
+ $('map').querySelectorAll('[data-id]').forEach(el=>{el.onclick=()=>show(...info[+el.dataset.id]);el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.onclick()}}});
+ show(['预留 · GE_PL','预留 · GE_PS','第一轮 · 离线短测','主路径 · PS USB0'][m],['实线为原始记录路径。过滤器并行匹配，默认保留原始包。虚线表示可选解码与控制。点击模块可查看职责。','保持 USB 采集和文件格式不变，改由 Linux TCP 发送，可作 PL 网口的对照。点击模块查看职责。','优先验证枚举、传输和规则命中。网口不参与，停采后导出已冻结的专用 DDR。点击模块查看职责。','P4 接 Slave，USB3320 负责上传至 Windows。HP0 持续写入 DDR，PL 可在写入前执行 IDLE 筛选，WinUSB 接收 UBA1 或 UBA2。动态规则和实时触发尚在规划中。'][m])
+}
+[...$('modes').children].forEach((b,i)=>b.onclick=()=>render(i));render(3);
+const samples=[[11,27150,"OUT",0,0,"e10010","4b0000","NAK"],[20,101583,"OUT",0,0,"e10010","4b0000","ACK"],[485,112025367,"IN",0,0,"690010","4b0000","ACK"],[586,123020083,"OUT",19,0,"e113b0","4b0000","NAK"],[596,123094350,"OUT",19,0,"e113b0","4b0000","ACK"],[607,123144883,"OUT",19,0,"e113b0","4b0000","NAK"],[617,123219367,"OUT",19,0,"e113b0","4b0000","ACK"],[631,123294050,"OUT",19,0,"e113b0","4b0000","NAK"],[640,123366400,"OUT",19,0,"e113b0","4b0000","ACK"],[660,2149718733,"OUT",19,0,"e113b0","4b0000","NAK"],[669,2149794167,"OUT",19,0,"e113b0","4b0000","ACK"],[691,2357773550,"OUT",19,0,"e113b0","4b0000","NAK"],[701,2357848550,"OUT",19,0,"e113b0","4b0000","ACK"],[714,2357933117,"OUT",19,0,"e113b0","4b0000","NAK"],[722,2357983567,"OUT",19,0,"e113b0","4b0000","ACK"],[735,2358050350,"OUT",19,0,"e113b0","4b0000","NAK"],[743,2358098600,"OUT",19,0,"e113b0","4b0000","ACK"],[756,2358166300,"OUT",19,0,"e113b0","4b0000","NAK"],[766,2358241667,"OUT",19,0,"e113b0","4b0000","ACK"],[779,2358310517,"OUT",19,0,"e113b0","4b0000","NAK"],[787,2358360650,"OUT",19,0,"e113b0","4b0000","ACK"],[809,2360208567,"IN",19,0,"6913b0","4b0000","ACK"],[831,3365910667,"OUT",19,0,"e113b0","4b0000","NAK"],[841,3365986217,"OUT",19,0,"e113b0","4b0000","ACK"]];
+function example(i){
+ pick('cases',i);
+ const hits=samples.filter(r=>i===0||(r[2]==='IN'&&(i===1||r[4]!==0)));
+ $('observed').textContent=hits.length+' 个命中 · '+['全部位于 EP0','两个包都是控制端点上的 IN 数据','没有非控制端点的 IN 零载荷 DATA'][i];
+ $('rows').innerHTML='<table><thead><tr><th>包号</th><th>地址</th><th>Token</th><th>端点</th><th>DATA 原始字节</th><th>后续包</th></tr></thead><tbody>'+hits.map(r=>'<tr><td>#'+r[0]+'</td><td>'+r[3]+'</td><td>'+r[2]+'</td><td>'+r[4]+'</td><td><code>'+r[6].match(/../g).join(' ').toUpperCase()+'</code></td><td>'+r[7]+'</td></tr>').join('')+'</tbody></table>'
+}
+[...$('cases').children].forEach((b,i)=>b.onclick=()=>example(i));example(0);
+function calc(){let r=+$('rate').value,n=+$('mem').value*256;$('seconds').textContent=(n*4096/(r*1e6)).toFixed(2)+' s';$('bytes').textContent=+(r*10).toFixed(2)+' MB';$('net').textContent=+(r*8).toFixed(3)+' Mb/s'}
+$('rate').onchange=$('mem').onchange=calc;calc()
+</script></html>

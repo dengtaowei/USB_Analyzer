@@ -1,0 +1,8 @@
+[
+  {"name":"zero_data", "where":{"length":0}},
+  {"name":"in_zero", "where":{"token":"IN", "length":0}},
+  {"name":"in_non_control_zero", "where":{"token":"IN", "ep":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], "length":0}},
+  {"name":"read_descriptor", "where":{"token":"SETUP","pid":"DATA0","length":8}, "bytes":"80 06"},
+  {"name":"crc_error", "where":{"check":["BAD_CRC5","BAD_CRC16"]}},
+  {"name":"payload_signature", "where":{"token":"OUT"}, "bytes":"55 53 ?? 43"}
+]

@@ -1,0 +1,58 @@
+// Replacement PL sink for the real XPM FIFO. Unrelated clocks, no PS7.
+module tb_stream;
+ bit clk=0,pclk=0,resetn=0,release_n=0,listen=1,dir=0,nxt=0;
+ reg [7:0] din=0;
+ reg [2:0] command=0;
+ wire [31:0] dropped;
+ wire [63:0] observed,filtered,out_data;
+ wire running,source_ready,idle_selected,source_failed,out_valid;
+ reg [15:0] random_bits=16'h39a3;
+ wire out_ready=random_bits[0] && !random_bits[1];
+ capture_stream dut(.*);
+ always #5 clk=~clk;
+ always #8 pclk=~pclk;
+ integer packets=0,terminals=0,words=0;
+ bit tail=0,stalled=0;
+ reg [63:0] saved;
+ always @(posedge clk) begin
+   random_bits<={random_bits[14:0],random_bits[15]^random_bits[13]^random_bits[12]^random_bits[10]};
+   if(stalled && (!out_valid || saved!==out_data)) $fatal(1,"unstable data");
+   stalled<=out_valid && !out_ready;
+   saved<=out_data;
+   if(source_failed) $fatal(1,"false watchdog fault");
+   if(out_valid && out_ready) begin
+     words=words+1;
+     if(out_data==64'hff00000000000000 && !tail) terminals=terminals+1;
+     else if(out_data[63:56]==8'h80 && out_data[7:0]==8'hd2 && !tail) tail=1;
+     else if(out_data==64'h4000000000000000 && tail) begin tail=0; packets=packets+1; end
+     else $fatal(1,"bad word %h",out_data);
+   end
+ end
+ initial begin
+   repeat(15) @(negedge clk);resetn=1;
+   repeat(10) @(negedge pclk);release_n=1;
+   wait(source_ready);
+   @(negedge clk);command=3;
+   wait(running);repeat(2200) @(negedge pclk);
+   command=2;wait(terminals==1 && !running);
+   if(packets<7 || packets!=observed || dropped || filtered) $fatal(1,"test accounting");
+   @(negedge clk);command=4;
+   wait(idle_selected);command=5;
+   wait(running);repeat(40) @(negedge pclk);
+   packets=0;
+   repeat(28) begin
+     @(negedge pclk);dir=1;nxt=1;din=0;
+     @(negedge pclk);din=8'hd2;
+     @(negedge pclk);dir=0;nxt=0;
+     repeat(6) @(negedge pclk);
+   end
+   @(negedge clk);command=4;
+   wait(terminals==2 && !running);
+   repeat(40) @(negedge clk);
+   if(packets!=28 || observed!=28 || dropped || filtered) $fatal(1,"idle accounting");
+   command=0;wait(!idle_selected);
+   $display("STREAM PASS: %d words, coherent mode switch and alternate sink",words);
+   $finish;
+ end
+ initial #200000 $fatal(1,"timeout");
+endmodule

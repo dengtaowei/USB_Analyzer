@@ -1,0 +1,22 @@
+#!/bin/sh
+# Atomic snapshot publication within the volatile initramfs only.
+set -eu
+[ "$#" = 1 ] || { echo "Usage: uan-publish RUN"; exit 2; }
+case "$1" in ''|0|*[!0-9]*) exit 2;; esac
+[ "$(devmem 0x43d40000 32)" = 0x55414E31 ]
+[ ! -d /sys/module/dwc2 ]
+case "$(devmem 0x43d4001c 32)" in
+    0x30000001|0x30000002) ;;
+    *) echo 'Not a supported probe'; exit 2;;
+esac
+[ "$(($(devmem 0x43d40004 32) & 3))" -eq 0 ] || { echo 'HS capture required'; exit 2; }
+devmem 0x43d40004 32 0
+usleep 20000
+dest=/usr/share/capture.uba
+tmp=/usr/share/.capture-$$.uba
+trap 'rm -f "$tmp"' EXIT
+uan-snapshot "$1" --frozen-hs "$tmp"
+chmod 444 "$tmp"
+mv -f "$tmp" "$dest"
+echo "published run=$1"
+sha256sum "$dest"

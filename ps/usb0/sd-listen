@@ -1,0 +1,29 @@
+#!/bin/sh
+# For a dedicated analyzer SD boot, with both J4 USB sockets empty.
+# Start before FunctionFS. Only the host's REC1/REC2 command starts DMA.
+set -eu
+[ "$1" = start ] || exit 0
+reg() { devmem "$1" 32; }
+fail() { echo "UBA SD: listener unavailable ($1), leave J4 disconnected"; exit 1; }
+echo "UBA SD: initializing passive HS listener, JP1 must be open"
+[ "$(reg 0x43d40000)" = 0x55414E31 ] || fail image
+[ "$(reg 0x43d4001c)" = 0x30000002 ] || fail version
+[ "$(reg 0x43d4005c)" = 0x49444C31 ] || fail IDL1
+[ "$(reg 0x43d40004)" = 0x00000001 ] || fail state
+[ "$(reg 0x43d40040)" = 0x00000000 ] || fail DMA
+[ ! -d /sys/module/dwc2 ] || fail driver
+for n in $(seq 1 40); do
+    [ "$(reg 0x43d40050)" = 0x00000002 ] && break
+    usleep 50000
+done
+[ "$(reg 0x43d40050)" = 0x00000002 ] || fail clock
+devmem 0x43d40004 32 11
+usleep 100000
+devmem 0x43d40004 32 1
+usleep 100000
+/usr/bin/uan-listen hs || fail PHY
+/usr/bin/uan-listen stop || fail BRAM
+[ "$(reg 0x43d40004)" = 0x00000000 ] || fail control
+[ "$(reg 0x43d40008)" = 0x00488801 ] || fail mode
+[ "$(reg 0x43d4000c)" = 0x00040424 ] || fail USB3300
+echo "UBA SD: HS listener ready, VBUS drive off, DMA idle"

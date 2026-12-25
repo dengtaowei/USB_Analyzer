@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+[ "$1" = start ] || exit 0
+g=/sys/kernel/config/usb_gadget/uba
+modprobe libcomposite
+insmod /usr/lib/uba/usb_f_fs.ko
+if [ ! -d /sys/kernel/config/usb_gadget ]; then
+    mount -t configfs none /sys/kernel/config
+fi
+set -- /sys/class/udc/*
+[ "$#" -eq 1 ] && [ -d "$1" ] || { echo 'Need a single PS USB0 UDC'; exit 1; }
+case "$(readlink -f "$1")" in
+    *e0002000.usb*) udc=$(basename "$1");;
+    *) echo "Unexpected UDC $(readlink -f "$1")"; exit 1;;
+esac
+mkdir "$g"
+cd "$g"
+# Prototype identifiers for this one bench only.
+echo 0x1d6b >idVendor
+echo 0x0105 >idProduct
+echo 0x0100 >bcdDevice
+echo 0x0200 >bcdUSB
+mkdir strings/0x409
+echo NAV7020UBA01 >strings/0x409/serialnumber
+echo Navigator >strings/0x409/manufacturer
+echo 'USB Analyzer PS USB0' >strings/0x409/product
+mkdir configs/c.1
+echo 0xc0 >configs/c.1/bmAttributes
+echo 2 >configs/c.1/MaxPower
+mkdir functions/ffs.uba
+mkdir -p /dev/ffs-uba
+mount -t functionfs uba /dev/ffs-uba
+echo 1 >os_desc/use
+echo 0xcd >os_desc/b_vendor_code
+echo MSFT100 >os_desc/qw_sign
+ln -s configs/c.1 os_desc
+/usr/bin/uba-usb0 /usr/share/capture.uba /dev/ffs-uba >/tmp/uba.log 2>&1 &
+pid=$!
+for i in $(seq 1 50); do
+    if grep -q 'UBA1 ready' /tmp/uba.log; then break; fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+done
+cat /tmp/uba.log
+grep -q 'UBA1 ready' /tmp/uba.log || exit 1
+kill -0 "$pid" || exit 1
+ln -s functions/ffs.uba configs/c.1
+echo "$udc" >UDC
+echo "UBA1 PS USB0 enabled on $udc"
