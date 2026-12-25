@@ -1,0 +1,61 @@
+#include "endpoint.h"
+#include <QCoreApplication>
+#include <QLocalSocket>
+#include <QJsonDocument>
+#include <QTimer>
+
+namespace review {
+Endpoint::Endpoint() {
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    server.setMaxPendingConnections(4);
+    connect(&server,&QLocalServer::newConnection,this,&Endpoint::accept);
+}
+bool Endpoint::listen() {
+    return server.listen("UsbScope-UI-"+QString::number(QCoreApplication::applicationPid()));
+}
+void Endpoint::close() {
+    server.close();
+    for (auto *s:clients.values()) s->abort();
+    clients.clear();
+}
+void Endpoint::reply(Id id,const QJsonObject &body) {
+    auto *s=clients.value(id);
+    if (!s) return;
+    s->write(QJsonDocument(body).toJson(QJsonDocument::Compact)+"\n");
+    s->disconnectFromServer();
+}
+void Endpoint::accept() {
+    while (auto s=server.nextPendingConnection()) {
+        if (clients.size()>=8) { s->abort();s->deleteLater();continue; }
+        const Id id=++serial;
+        s->setParent(this);
+        clients.insert(id,s);
+        s->setReadBufferSize(8192);
+        connect(s,&QLocalSocket::disconnected,this,[this,id,s]{
+            clients.remove(id);
+            if (cancelled) cancelled(id);
+            s->deleteLater();
+        });
+        auto read=[this,id,s]{
+            if (s->property("used").toBool()) return;
+            if (!s->canReadLine()) {
+                if (s->bytesAvailable()>=8192) s->abort();
+                return;
+            }
+            s->setProperty("used",true);
+            auto doc=QJsonDocument::fromJson(s->readLine());
+            auto obj=doc.object();
+            if (!obj.value("op").isString() || (obj.contains("value") && !obj.value("value").isString())
+                || (obj.contains("expect") && !obj.value("expect").isObject())
+                || (obj.contains("guard") && !obj.value("guard").isObject())) {
+                reply(id,{{"error","无效的 JSON 请求"}});
+                return;
+            }
+            if (received) received(id,obj);
+        };
+        connect(s,&QLocalSocket::readyRead,this,read);
+        QTimer::singleShot(6000,s,[s]{if(!s->property("used").toBool())s->abort();});
+        read();
+    }
+}
+}

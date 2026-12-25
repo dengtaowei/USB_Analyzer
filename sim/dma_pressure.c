@@ -58,7 +58,7 @@ static int slow(void *arg,const uint8_t *p,size_t n)
 int main(void)
 {
     struct check stats={0};
-    int rc=uba_live(206,25000,1,slow,&stats);
+    int rc=uba_live(206,25000,UBA_TEST,slow,&stats,NULL);
     printf("rc=%d received=%llu dropped=%llu gaps=%u pending=%llu expected=%llu\n",
            rc,stats.samples,stats.lost,stats.gaps,stats.pending,
            (stats.previous-stats.first)/256+1);

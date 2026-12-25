@@ -34,7 +34,7 @@ static int reserved(void)
 }
 static void fence(void) { __sync_synchronize(); }
 static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages *s,
-                   uint32_t duration,int profile)
+                   uint32_t duration,int profile,uba_stop_fn stop_requested)
 {
     if (r[0]!=0x55414e31 || r[7]!=0x30000002 || r[MAGIC]!=0x444d4131) return -ENODEV;
     if (r[STAT]&4) return -EIO;
@@ -51,22 +51,32 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
         if (now_ms()>deadline) return -ETIMEDOUT;
         usleep(50);
     }
-    uint64_t start=now_ms(), next=start+40, heartbeat=start+1000;
+    uint64_t start=now_ms(), next=start+40, heartbeat=start+1000, poll=start;
+    deadline=start+duration+10000;
     r[CTRL]=mode|1; fence();
     int rc=0,stop=0;
     for (;;) {
         uint64_t now=now_ms();
-        if (!stop && now-start>=duration) {r[CTRL]=mode; fence(); stop=1;}
+        int requested=0;
+        if (!stop && stop_requested && now>=poll) {
+            requested=stop_requested(s->context,s->run);
+            if (requested<0) rc=requested;
+            poll=now+2;
+        }
+        // Both stop paths drain the DMA ring and check the hardware counters.
+        if (!stop && (requested || now-start>=duration)) {
+            r[CTRL]=mode; fence(); stop=1; deadline=now+10000;
+        }
         if ((r[STAT]&6)!=2) {rc=-EIO;break;}
         if (!rc && profile!=UBA_TEST && (r[2]&~12u)!=0x00488801) rc=-ENOLINK;
-        if (now-start>duration+10000u) {rc=-ETIMEDOUT;break;}
+        if (now>deadline) {rc=-ETIMEDOUT;break;}
         if (now>=next && !rc) {rc=uba_pages_flush(s);next=now+40;}
         if (now>=heartbeat && !rc && !stop) {
             rc=s->publish(s->context,NULL,0);
             if (rc>0) rc=-EIO;
             heartbeat=now+1000;
         }
-        if (rc && !stop) {r[CTRL]=mode; fence();stop=1;}
+        if (rc && !stop) {r[CTRL]=mode; fence();stop=1;deadline=now+10000;}
         uint32_t ready=r[HEAD]-tail;
         if (ready>PAGES) {rc=-EOVERFLOW;break;}
         if (!ready) {
@@ -107,7 +117,7 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
         (unsigned long long)s->gaps,rc);
     return rc;
 }
-int uba_live(uint64_t run,uint32_t ms,int profile,uba_block_fn publish,void *context)
+int uba_live(uint64_t run,uint32_t ms,int profile,uba_block_fn publish,void *context,uba_stop_fn stop_requested)
 {
     if (!publish || profile<UBA_RAW || profile>UBA_IDLE || !run || ms<100 ||
         ms>(profile==UBA_IDLE?43200000u:3600000u)) return -EINVAL;
@@ -121,7 +131,7 @@ int uba_live(uint64_t run,uint32_t ms,int profile,uba_block_fn publish,void *con
     if (regs!=MAP_FAILED && mem!=MAP_FAILED) {
         struct uba_pages s;
         rc=uba_pages_init(&s,run,profile==UBA_IDLE,publish,context);
-        if (!rc) rc=capture(regs,mem,&s,ms,profile);
+        if (!rc) rc=capture(regs,mem,&s,ms,profile,stop_requested);
     }
     if (regs!=MAP_FAILED) munmap(regs,4096);
     if (mem!=MAP_FAILED) munmap(mem,BYTES);

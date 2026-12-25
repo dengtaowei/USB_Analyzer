@@ -61,6 +61,10 @@ python -m usbana replay build/idle.uba --rules examples/rules.json --out build/i
 
 同一只高速 U 盘相邻两段 10 秒待机实测，RAW 归档 4,344,552 B，IDLE 归档 8,584 B。另一次 IDLE 测试中，60 次描述符请求均与主机记录逐笔吻合。持续传输数据时不会得到相同降幅，详见[实测边界](docs/dma.md)。
 
+## Qt 桌面分析仪
+
+[USB Scope](desktop/README.md) 是独立的 Qt 5 / C++17 桌面程序。Windows 通过 WinUSB 实时接收，支持开始、停止、原始包与硬件汇总模式、显示过滤、时间定位、字段和十六进制查看，以及当前页筛选结果的 PCAPNG 导出。手动停止需要支持 STOP 的 PS 服务，旧版归档仍可直接回放。窗口右上角可开启本机可见的 AI 联调。
+
 ## Wireshark 实时查看
 
 在 Windows 上安装 Wireshark 到默认目录或将其加入 PATH。待分析仪从 [SD 卡启动](docs/sd-boot.md) 后，在仓库根目录执行以下命令。第二次录制请换一个新文件名和运行号。

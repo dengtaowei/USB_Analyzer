@@ -17,7 +17,15 @@ python -m usbana record build/sd301.uba --run 301 --ms 60000 --profile idle --ru
 
 重启或断电前，等录制完成，从被测主机安全弹出并拔下外设，再断开模块 Mini-B。底板 Type-C 可保留。请勿带电改动跳帽。
 
-## 本次 SD 卡验证
+## Qt 手动停止版
+
+启动步骤相同。使用 [USB Scope](../desktop/README.md) 可在时限前停止并保存。板端 CAP2 返回 3，分别表示 IDLE 和 STOP 可用。停止时需要等待板端排空 DMA 并返回 LAST，停止期间请保持 USB0 连接。
+
+2026-12-26 仅更新 SD 上的 `image.ub` 并读回核对，SHA-256 为 `7219d28515e17ff3993287c220d2c4945cea19337641fdb582d875e431f96182`。此次沿用原内核、设备树和启动脚本，给现有 initramfs 追加包含新上传服务的压缩 cpio。重新构建整个 PS 时使用更新后的 upload.c、uba_live.c、uba_live.h 和原有的 DMA 构建、SD 覆盖流程即可。
+
+实板重启记录见本地 `build/qt/boot.log`。U-Boot 从 mmc0 找到 boot.scr，FIT 的内核、设备树和 initramfs 哈希均通过。Linux 报告 SD 卡切换高速模式失败，随后仍识别到 29.1 GiB SDHC，PS USB0 单独枚举为 high-speed。RAW 定时、IDLE 提前停止、错误运行号忽略和停止后重新录制均已验证。
+
+## 初版 SD 卡验证
 
 - 启动分区中的 `BOOT.BIN`、`boot.scr`、`image.ub` 均已读回并通过 SHA-256 比对。新 FSBL 使用 PS USB0 和 HP0 配置。镜像中的 [启动服务](../ps/usb0/sd-listen) 先检查位流、时钟和 DMA 状态，随后配置 USB3300。由 [SD 覆盖脚本](../ps/usb0/sd-overlay.sh) 装入启动服务并跳过启动分区的自动挂载。
 - 测试主机中途重启，串口历史未保留完整 U-Boot 输出。重新连接后，Zynq 启动模式寄存器 `0xF800025C` 读值为 `0x5`，对应 SD。启动日志显示专用服务运行，USB3300 状态为 `0x00488801`，ID 为 `0x00040424`，PS USB0 在 Windows 枚举为 high-speed。未用 JTAG 加载。卡分区未挂载。

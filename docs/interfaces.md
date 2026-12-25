@@ -35,6 +35,8 @@ capture_frontend 输入为已完成非驱动配置的 USB3300 接收信号。所
 
 旧 `REC1`、`TST1`、`GET1` 仍走 UBA1。长测第一阶段使用单独的 `--profile idle`。命令仍为小端 `<4sIQ>`。先发 `CAP2,0,0`，以 `<4sIQ>` 回复 `CAP2,errno,features`，bit0 表示板端软件接受 IDLE。再发 `REC2,ms,run`。PS 校验实际 PL 能力并等待路径切换确认。响应头为 `BLK2,errno,bytes`，零长成功响应为心跳。固件缺失、版本不符或超时即失败，不回退到全量。IDLE 请求时长为 100 至 43,200,000 ms，12 小时是请求上限，未通过 12 小时实测。
 
+支持提前停止的服务同时设置 CAP2 的 bit1。Qt 检测能力后开始一次连续录制。客户端发送 `<4sIQ>` 的 `STOP,0,run_id`，PS 独立读取 Bulk OUT，运行号匹配时按正常到期路径清 RUN、排空 DMA、核对计数并提交 LAST。STOP 没有独立的 Bulk IN 回复。过期或错误运行号的 STOP 被丢弃。只有通过 LAST 校验才完成归档。一次仅允许一个客户端和一个活动请求。空闲总线下客户端可能等到下一次心跳再发 STOP。旧 Python 录制仍可按时限工作。
+
 归档块结构沿用上表，魔数 `UBA2`、版本 2。一份归档不能混用两个版本。包和 GAP 沿用 v1。kind=3 的 FILTERED 使用二进制体 `<QQQIIII>`，共 40 B，记录头的 seq 和 tick 指区间首包。依次为末 seq（含）、末 tick、原包总线字节数、SOF 个数、LPM NYET 组数、策略代次 1、原因位图（bit0 SOF、bit1 LPM）。包数必须等于 SOF + 3 × 组数，字节数必须等于 3 × SOF + 7 × 组数。PCAPNG 和 timeline.csv 只含留存包，events.jsonl 中保留区间和缺口。过滤区间与真实 GAP 均重置紧邻包的上下文。
 
 PL 在原内部格式中增加连续三字 `D0 + 8 位零 + 48 位首 tick`、`D1 + 8 位零 + 48 位末 tick`、`D2 + 28 位 SOF 数 + 28 位 LPM 组数`。允许跨页，禁止中间插入填充或其他记录。PS 以包、过滤区间和 GAP 三类记录推进原始包号，终块前与 PL 的 SOP 总数、主动过滤及损失总数核对。

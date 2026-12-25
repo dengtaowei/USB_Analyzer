@@ -1,0 +1,51 @@
+QWidget {color:#213752; font: 13px "Microsoft YaHei UI";}
+QMainWindow, QWidget#root {background:#edf2f7;}
+QFrame#head {background:#11233b;}
+#brand {font: bold 21px "Segoe UI";color:white;}
+#sub {color:#acc0d6;}
+#connected {color:#65ead3;font-weight:bold;}
+#unplugged {color:#ffbf7b;}
+#agent {color:#edeaff;background:#253b58;border:1px solid #42617f;font-weight:bold;}
+#agent:checked {background:#7047c9;border-color:#a78bf9;}
+#action {color:#e5d9ff;font-size:13px;}
+QFrame#toolbar,QFrame#metrics,QFrame#filter,QFrame#detail,QFrame#strip {background:white;border:1px solid #d9e2ec;border-radius:7px;}
+QFrame#flat {background:white;}
+QFrame#tools {background:#f3f7fb;border-top:1px solid #dce4ed;}
+QPushButton,QToolButton,QComboBox,QSpinBox,QLineEdit {background:white;border:1px solid #c9d6e4;border-radius:5px;min-height:30px;padding:0px 9px;}
+QPushButton:hover,QComboBox:hover {background:#eff6ff;border:1px solid #82a7e1;}
+QPushButton:pressed,QPushButton:checked {background:#deeafa;}
+QPushButton:disabled,QComboBox:disabled,QSpinBox:disabled {color:#96a6bb;background:#f2f5f8;border-color:#e0e7ee;}
+QPushButton#go:enabled {background:#067e72;color:white;font-weight:bold;border-color:#067e72;}
+QPushButton#go:hover:enabled {background:#006c61;}
+QPushButton#stop:enabled {background:#fff1f1;color:#be3041;border-color:#eaa8ad;font-weight:bold;}
+QPushButton#stop:hover:enabled {background:#ffdddd;}
+QPushButton#help {color:#345d98;min-width:18px;}
+QPushButton#link {color:#265794;border:0px;background:transparent;padding:0px 4px;}
+QPushButton#link:hover {color:#117b75;}
+QComboBox {padding-right:12px;}
+QComboBox QAbstractItemView {background:white;selection-background-color:#d3edff;selection-color:#183753;}
+QLineEdit:focus {border:1px solid #107bce;}
+QLineEdit[invalid="true"] {border:1px solid #d24b56;background:#fff0f2;}
+QLineEdit#expr {font: 14px "Consolas","Microsoft YaHei UI";background:#f7faff;}
+QCheckBox {spacing:5px;}
+QCheckBox::indicator {width:15px;height:15px;}
+QLabel#hint {color:#657993;font-size:12px;}
+QLabel#title {color:#183853;font-weight:bold;font-size:14px;}
+QLabel#number,QLabel#danger {color:#193958;font:bold 20px "Consolas";}
+QLabel#danger {color:#b83d47;}
+QLabel#tag {font:bold 12px "Segoe UI";color:#1e6593;}
+QLabel#warn {color:#b4374a;}
+QTableView {outline:none;border:1px solid #d9e2ec;background:white;alternate-background-color:#f6f9fc;selection-background-color:#d3edff;selection-color:#143957;gridline-color:transparent;}
+QTableView::item {padding:0 5px;border:0;}
+QTableView::item:selected {background:#d3edff;color:#103858;}
+QHeaderView::section {background:#e9f0f7;color:#506683;font-size:12px;font-weight:bold;padding:7px 0;border:none;border-bottom:1px solid #d8e2ec;}
+QHeaderView {background:#e9f0f7;}
+QTextBrowser {border:0px;background:white;padding:0;}
+QTextBrowser#hex {background:#14263c;border-radius:6px;color:#daebff;padding:4px;}
+QSplitter::handle {background:#edf2f7;}
+QScrollBar:vertical {width:12px;background:#eef2f7;}
+QScrollBar::handle:vertical {background:#bccad9;border-radius:4px;min-height:32px;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+QProgressBar {border:none;background:#dbe8f3;max-height:3px;}
+QProgressBar::chunk {background:#089786;}
+QToolTip {background:#14263c;color:white;padding:6px;border:0;}

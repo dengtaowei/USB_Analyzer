@@ -1,0 +1,14 @@
+QT += core gui widgets network
+CONFIG += c++17 release
+CONFIG -= debug
+TARGET = UsbScope
+TEMPLATE = app
+DESTDIR = $$OUT_PWD/bin
+OBJECTS_DIR = $$OUT_PWD/obj
+HEADERS += protocol.h transport.h session.h filter.h scope.h agent.h
+SOURCES += protocol.cpp transport.cpp session.cpp filter.cpp scope.cpp agent.cpp main.cpp
+HEADERS += scopeagent.h packetview.h agent/endpoint.h agent/marker.h agent/observation.h agent/journal.h
+SOURCES += scopeagent.cpp agent/endpoint.cpp agent/observation.cpp agent/journal.cpp
+RESOURCES += views.qrc
+win32:LIBS += -lwinusb -lcfgmgr32
+msvc:QMAKE_CXXFLAGS += /utf-8

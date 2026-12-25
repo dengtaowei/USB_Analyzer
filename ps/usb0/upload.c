@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <linux/usb/functionfs.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
+#include <time.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -82,7 +84,37 @@ static int send_piece(void *sink, const uint8_t *p, size_t n)
 
 struct reply { char tag[4]; uint32_t error; uint64_t bytes; } PACKED;
 #ifdef UBA_DMA
-struct live_sink { struct uba_tx tx; int fd, idle; };
+struct live_sink { struct uba_tx tx; int fd, idle, commands; };
+
+/* Only this child reads FunctionFS OUT. Preserve USB request boundaries even
+ * while the parent is producing a continuous, ordered stream on IN. */
+static void commands(int source, int channel)
+{
+    uint8_t b[512];
+    for (;;) {
+        ssize_t n=read(source,b,sizeof(b));
+        if (n<0 && errno==EINTR) continue;
+        if (n<0 && (errno==ESHUTDOWN || errno==ENODEV)) {
+            struct timespec wait={0,20000000};
+            nanosleep(&wait,NULL);
+            continue;
+        }
+        if (n<0) _exit(2);
+        if (n && send(channel,b,n,0)!=n) _exit(2);
+    }
+}
+
+static int stop_requested(void *ctx, uint64_t run)
+{
+    int fd=((struct live_sink *)ctx)->commands;
+    uint8_t b[512];
+    ssize_t n=recv(fd,b,sizeof(b),MSG_PEEK|MSG_DONTWAIT);
+    if (n<0) return errno==EAGAIN || errno==EINTR ? 0 : -errno;
+    if (!n) return -EPIPE;
+    if (n!=16 || memcmp(b,"STOP",4)) return 0;
+    if (recv(fd,b,sizeof(b),MSG_DONTWAIT)!=16) return -EIO;
+    return !memcmp(b+4,"\0\0\0\0",4) && !memcmp(b+8,&run,8);
+}
 static int send_block(void *ctx, const uint8_t *block, size_t size)
 {
     struct live_sink *out = ctx;
@@ -96,15 +128,15 @@ static int send_block(void *ctx, const uint8_t *block, size_t size)
     do rc = uba_pump(&out->tx, send_piece, &out->fd); while (!rc);
     return rc < 0 ? rc : 0;
 }
-static void live_request(const uint8_t *request, int fd)
+static void live_request(const uint8_t *request, int fd, int channel)
 {
     uint32_t ms;
     uint64_t run;
     memcpy(&ms, request+4, 4);
     memcpy(&run, request+8, 8);
     int profile=request[3]=='2'?UBA_IDLE:request[0]=='T'?UBA_TEST:UBA_RAW;
-    struct live_sink out = {.fd=fd, .idle=profile==UBA_IDLE};
-    int rc=uba_live(run,ms,profile,send_block,&out);
+    struct live_sink out = {.fd=fd, .idle=profile==UBA_IDLE, .commands=channel};
+    int rc=uba_live(run,ms,profile,send_block,&out,stop_requested);
     if (rc<0 && rc!=-ETIMEDOUT && rc!=-ESHUTDOWN) {
         struct reply error={"BLK1",(uint32_t)-rc,0};
         if (out.idle) error.tag[3]='2';
@@ -197,6 +229,20 @@ int main(int argc, char **argv)
             close(sink);
             events(ep0);
         }
+#ifdef UBA_DMA
+        int pair[2];
+        if (socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair)) return 2;
+        worker=fork();
+        if (worker<0) return 2;
+        if (!worker) {
+            if (prctl(PR_SET_PDEATHSIG,SIGTERM) || getppid()!=owner) _exit(2);
+            close(pair[0]); close(ep0); close(sink);
+            commands(source,pair[1]);
+            _exit(2);
+        }
+        close(pair[1]); close(source);
+        source=pair[0];
+#endif
         fprintf(stderr, "UBA1 ready\n");
     }
     for (;;) {
@@ -206,15 +252,16 @@ int main(int argc, char **argv)
         if (n < 0) { perror("bulk OUT"); return 2; }
         if (!n && test) return 0;
 #ifdef UBA_DMA
+        if (!n) return 2;
         if (!test && n==16 && !memcmp(request,"CAP2",4)) {
             // Firmware advertises the command. REC2 additionally verifies PL IDL1.
-            struct reply caps={"CAP2",0,1};
+            struct reply caps={"CAP2",0,3}; /* IDLE | STOP */
             send_piece(&sink,(const uint8_t *)&caps,sizeof(caps));
             continue;
         }
         if (!test && n==16 && (!memcmp(request,"REC1",4) ||
                 !memcmp(request,"REC2",4) || !memcmp(request,"TST1",4))) {
-            live_request(request,sink);
+            live_request(request,sink,source);
             continue;
         }
 #endif
