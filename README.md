@@ -4,6 +4,10 @@ A USB 2.0 protocol analyzer for Zynq-7020 and USB3300. Capture high-speed traffi
 
 面向领航者 Zynq-7020 的通用 USB 2.0 协议分析仪。J4 上的 USB3300 被动监听被测链路，PS USB0 用独立的 Type-C 连接向电脑上传。项目包含 FPGA RTL、板端 Linux 采集程序、Windows 接收器和跨平台离线分析工具。
 
+![USB Scope 回放 Logitech C270 的两段实机抓包，演示过滤 GET_DESCRIPTOR 请求、解码控制字段和定位硬件触发点](docs/usb-scope-c270.gif)
+
+**Logitech C270 实机回放** · 第一段用 [USB Scope](desktop/README.md) 的显示过滤条件 `req=get_descriptor` 筛出 60 次请求。第二段用[两步硬件触发](examples/events.json)定位 EP0 的 ACK，再回看前一个包的请求字段。
+
 [事件触发与统计](docs/watch.md) · [架构审查](docs/architecture-review.md) · [SD 启动与抓包](docs/sd-boot.md) · [总体架构](docs/architecture.md) · [扩展接口与示例](docs/extensions.md) · [过滤引擎设计](docs/filters.md) · [两级过滤与长测原型](docs/long-capture.md) · [数据格式](docs/interfaces.md) · [DMA 实测](docs/dma.md) · [接线与板端环境](docs/ps-usb0.md)
 
 ```mermaid
