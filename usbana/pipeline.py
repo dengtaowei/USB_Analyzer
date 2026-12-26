@@ -3,6 +3,7 @@ from collections import Counter
 import json
 from .core.usb import TokenTracker
 from .core.trigger import TriggerTracker
+from .core.timeline import BusTimeline
 from .model import Notice, FilteredSpan, gap_length
 
 
@@ -16,7 +17,8 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
     expected = 1
     gap_known = False
     previous_tick = None
-    trigger = TriggerTracker(capture.version)
+    timeline = BusTimeline(capture.hz)
+    trigger = TriggerTracker(capture.version, on_bus=timeline.observe)
     filtered = lost = sof = lpm = 0
     compact = sliced = omitted = 0
 
@@ -45,6 +47,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
         notices[event.reason] += 1
         if event.reason != "mark":
             tracker.reset()
+            timeline.boundary(event.reason)
         publish(event, ())
 
     for record in capture.records:
@@ -81,6 +84,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
                             (expected, record.seq-1)))
         expected, previous_tick, gap_known = record.seq + 1, record.ticks, False
         event = tracker.feed(record)
+        timeline.packet(event)
         count += 1
         pids[event.pid] += 1
         compact += int(record.packed_nak)
@@ -97,7 +101,10 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
     result = dict(run=capture.run, tick_hz=capture.hz, packets=count, pids=dict(pids),
                 errors=dict(errors), notices=dict(notices), plugin_errors=failures,
                 rule_hits={name: hits[name] for name in hit_keys})
+    if capture.speed:
+        result["speed"] = "fs" if capture.speed == 1 else "hs"
     result.update(trigger.metadata)
+    result['timeline'] = timeline.snapshot()
     if trigger.finish():
         result["trigger"] = trigger.event
     summaries = {}

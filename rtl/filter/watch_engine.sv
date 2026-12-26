@@ -1,7 +1,8 @@
 // Trigger plane. Independent of packet retention and downstream backpressure.
 // Four programmable states. Configuration changes are applied between packets.
 module watch_engine(
- input wire clk,resetn,active,valid,sop,eop,rx_error,aborted,cmd,crc_ok,
+ input wire clk,resetn,active,fs,valid,sop,eop,rx_error,aborted,asleep,crc_ok,
+ input wire [2:0] bus_hit,bus_hint,
  input wire [7:0] data, input wire [47:0] ticks, input wire [63:0] observed,
  input wire discontinuity,external_pin, input wire [1535:0] program_words,
  input wire [31:0] generation, input wire data_trigger, input wire [47:0] data_stamp,
@@ -15,7 +16,7 @@ module watch_engine(
  wire [7:0] pid;
  wire [10:0] length,endpoint;
  wire [2:0] direction;
- wire packet_open,asleep;
+ wire packet_open;
  reg [31:0] applied;
  wire changed=generation!=applied;
  wire clear=!active || !resetn || changed;
@@ -60,8 +61,10 @@ module watch_engine(
  wire binary_data=raw_flags[UBA_EV_DATA] && (pid==8'hc3 || pid==8'h4b) && bulk;
  assign toggle_fault=tracked && binary_data && bus_key==pipe_key && pid[3]!=expect_one;
  assign retry=waiting && binary_data && bus_key==pipe_key && pid[3]==last_one;
+ wire context_lost=raw_flags[UBA_EV_BUS_IDLE] || raw_flags[UBA_EV_SE0_LONG] ||
+                   raw_flags[UBA_EV_RESET] || raw_flags[UBA_EV_SUSPEND];
  always @(posedge clk) begin
-   if(clear || discontinuity || raw_flags[UBA_EV_ERROR] || raw_flags[UBA_EV_BUS_IDLE] || raw_flags[UBA_EV_SE0_LONG] ||
+   if(clear || discontinuity || raw_flags[UBA_EV_ERROR] || context_lost ||
       raw_flags[UBA_EV_SETUP] || raw_flags[UBA_EV_STALL] || (advance && dest!=state)) begin
      tracked<=0; waiting<=0;
    end else if(binary_data) begin
@@ -135,8 +138,13 @@ module watch_engine(
        if(data_trigger && !data_fired && !fired) begin
          start_post<=data_stamp; data_fired<=1;
        end
-       if(discontinuity || raw_flags[UBA_EV_BUS_IDLE] || raw_flags[UBA_EV_ACTIVITY] || raw_flags[UBA_EV_SE0_LONG]) begin
+       // Bus transitions invalidate transaction context, never the program.
+       // Freeze the deadline during silence. Interval tests retain wall time.
+       if(discontinuity) begin
          state<=0; reference<=ticks; streak<=0; have_previous<=0;
+       end else begin
+         if(asleep) reference<=reference+1'b1;
+         if(context_lost && slot[29]) streak<=0;
        end
        if(!discontinuity && code!=0) begin
          if(sample && !expired) begin

@@ -1,6 +1,7 @@
 // QCoreApplication only. No windows, real transport or class-specific analyzer.
 #include "packetview.h"
 #include "metadata.h"
+#include "timeline.h"
 #include <QSemaphore>
 #include "session.h"
 #include "captureclient.h"
@@ -69,8 +70,29 @@ struct Link:Stream {
     QByteArray read(int n) override {auto b=data.left(n);data.remove(0,n);return b;}
 };
 struct MetaTrace:Trace {
+    BusTimeline timeline;
+    void busInterval(const BusInterval &r) override {timeline.observe(r);calls+="B";}
     void metadata(u64,u64,const QByteArray &body) override {calls+=body.left(1);}
 };
+static void lateBus(){
+    auto trace=std::make_shared<MetaTrace>();
+    auto &timeline=trace->timeline;
+    Packet p;p.seq=10;p.speed=1;p.frame=1;p.tick=1000;
+    require(timeline.sof(p,60000000),"first FS SOF");
+    p.seq=12;p.frame=2;p.tick=601000;
+    require(!timeline.sof(p,60000000),"cadence jump");
+    auto first=timeline.snapshot();
+    Analysis pipeline({trace});
+    Boundary row{0,13,600000,5,"BUS 2 2000 600000 0",{2,0,2000,600000,182000}};
+    pipeline.feed({}, {row}, 60000000);
+    auto last=timeline.snapshot();
+    require(trace->calls=="BB","typed BUS delivery and raw metadata");
+    require(!first.correlated && last.correlated==1 && last.breaks[0].reason()=="SUSPEND",
+            "late BUS must enrich the next snapshot only");
+    p.seq=14;p.frame=3;p.tick=1201000;
+    timeline.sof(p,60000000);
+    require(timeline.snapshot().correlated==1,"closed BUS must not bleed into next gap");
+}
 static void events(){
     const auto ack=QByteArray::fromHex(
         "55424132020040002a0000000000000000000000000000000087930300000000"
@@ -174,6 +196,7 @@ int main(int argc,char **argv){
         replay(tmp.filePath("bad.uba"),true);
         control();
         events();
+        lateBus();
         overflow();
         std::puts("Qt session contract PASS");
         return 0;

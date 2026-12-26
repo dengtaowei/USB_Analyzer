@@ -23,5 +23,8 @@
   "retry",
   "setup",
   "sof",
-  "error"
+  "error",
+  "reset",
+  "suspend",
+  "resume"
 ]

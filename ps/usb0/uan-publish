@@ -6,7 +6,7 @@ case "$1" in ''|0|*[!0-9]*) exit 2;; esac
 [ "$(devmem 0x43d40000 32)" = 0x55414E31 ]
 [ ! -d /sys/module/dwc2 ]
 case "$(devmem 0x43d4001c 32)" in
-    0x30000001|0x30000002) ;;
+    0x30000001|0x30000002|0x30000003) ;;
     *) echo 'Not a supported probe'; exit 2;;
 esac
 [ "$(($(devmem 0x43d40004 32) & 3))" -eq 0 ] || { echo 'HS capture required'; exit 2; }

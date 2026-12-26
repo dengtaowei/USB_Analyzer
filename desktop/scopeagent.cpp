@@ -56,10 +56,11 @@ State ScopeAgent::state() const{
     j["canStart"]=c.start->isEnabled();
     j["canStop"]=c.stop->isEnabled();
     j["agentOwned"]=j["busy"].toBool() && !owned.isEmpty() && j["file"].toString()==owned;
+    j["speed"]=c.speed->currentData().toString();
     j["mode"]=c.mode->currentIndex()?"filter":"raw";
     j["preset"]=c.presets->currentData(Qt::UserRole+1).toString();
     j["hardware"]=c.hardware->text();
-    j["editor"]=c.editor->isChecked();j["stats"]=c.stats->isChecked();
+    j["editor"]=c.editor->isChecked();j["stats"]=c.stats->isChecked();j["bus"]=c.bus->isChecked();
     j["watchEvent"]=c.event->currentData().toString();
     j["duration"]=c.duration->value();j["filter"]=c.filter->text();
     j["pid"]=c.pid->currentIndex()?c.pid->currentText():"*";
@@ -71,8 +72,8 @@ State ScopeAgent::state() const{
     return j;
 }
 void ScopeAgent::bindFilters(){
-    for(QString key:{"editor","stats"}){
-        auto b=key=="editor"?c.editor:c.stats;
+    for(QString key:{"editor","stats","bus"}){
+        auto b=key=="editor"?c.editor:key=="stats"?c.stats:c.bus;
         driver.controls[key]=b;
         driver.commands[key]=[=](QString arg,const State &s){
             check(idle(s) && (arg=="on" || arg=="off"),"需要空闲状态，选项为 on/off");
@@ -126,11 +127,12 @@ void ScopeAgent::bindFilters(){
         driver.controls[key]=box;
         driver.commands[key]=[=](QString value,const State &s){
             const int idx=key=="mode"?(value=="raw"?0:value=="filter"?1:-1):
+                key=="speed"?box->findData(value):
                 key=="preset"?box->findData(value,Qt::UserRole+1):
                 value=="*"?0:box->findText(value,Qt::MatchFixedString);
             check(idx>=0,"无效的下拉选项");
             QJsonValue expected=idx?box->itemText(idx):QString("*");
-            if(key=="mode" || key=="preset")expected=value;
+            if(key=="mode" || key=="preset" || key=="speed")expected=value;
             if(key=="preset")check(idle(s) && c.mode->currentIndex()==1,"需要空闲的 FILTER 模式");
             if(key=="addr" || key=="ep")expected=idx-1;
             auto p=action(key,"选择 "+box->itemText(idx),{{key,expected}},[=]{
@@ -140,7 +142,7 @@ void ScopeAgent::bindFilters(){
             p.settled=filtered;p.requirePixels=expected!=s[key];return p;
         };
     };
-    combo("mode",c.mode);combo("preset",c.presets);combo("pid",c.pid);combo("addr",c.address);combo("ep",c.endpoint);
+    combo("speed",c.speed);combo("mode",c.mode);combo("preset",c.presets);combo("pid",c.pid);combo("addr",c.address);combo("ep",c.endpoint);
 }
 void ScopeAgent::bindCapture(){
     driver.commands["duration"]=[this](QString value,const State &s){

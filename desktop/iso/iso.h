@@ -1,5 +1,6 @@
 #pragma once
 #include "../analysis.h"
+#include "../timeline.h"
 #include <QMap>
 #include <QJsonObject>
 #include <memory>
@@ -58,6 +59,8 @@ struct Stream {
 };
 struct Report {
     QVector<Stream> streams;
+    TimelineSnapshot timeline;
+    u64 gaps=0,clockLosses=0,truncations=0,packetErrors=0,resets=0;
     u64 hz=0,interruptions=0,folds=0,configs=0,omittedStreams=0,sofTicks=0,sofNominalNs=0;
     double sofPpm() const;
     QJsonObject json() const;
@@ -70,6 +73,7 @@ public:
     ~Analyzer();
     void accept(const Packet &,u64 hz) override;
     void boundary(u64 seq,u64 tick,int kind) override;
+    void busInterval(const BusInterval &) override;
     void finish() override;
     void checkpoint() override {std::atomic_store(&published,snapshot());}
     void failed() noexcept override {std::atomic_store(&published,Snapshot{});}

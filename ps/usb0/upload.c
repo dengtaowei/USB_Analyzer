@@ -168,7 +168,7 @@ static int transfer(const char *path, int sink)
         if (n > UBA_MAX_BLOCK-UBA_HEADER || n+UBA_HEADER > left ||
             fread(block+UBA_HEADER, 1, n, fp) != n) break;
         left -= n+UBA_HEADER;
-        if (!!block[56] != (left == 0)) break;
+        if (!!(block[56]&1) != (left == 0)) break;
         rc = uba_begin(&tx, block, UBA_HEADER+n);
         if (rc) break;
         do rc = uba_pump(&tx, send_piece, &sink); while (!rc);

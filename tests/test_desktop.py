@@ -1,6 +1,7 @@
 """Run against a local Qt build. No USB device, GUI, or system input required."""
 from pathlib import Path
 import json
+import os
 import struct
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ import unittest
 from usbana.io.blocks import blocks
 from usbana.model import Capture, FilteredSpan, HS, Notice, Packet
 
-EXE = Path(__file__).resolve().parents[1]/"build"/"qt"/"UsbScope"/"UsbScope.exe"
+EXE = Path(os.environ.get("USB_SCOPE_EXE", Path(__file__).resolve().parents[1] / "build/qt/UsbScope/UsbScope.exe"))
 
 
 @unittest.skipUnless(EXE.exists(), "build desktop/UsbScope.pro and deploy Qt first")

@@ -16,7 +16,10 @@ int main(void)
     assert(uba_decode_command(b,87,&req)==UBA_UNKNOWN);
     assert(uba_decode_command(b,sizeof(b),&req)==UBA_START);
     assert(req.profile==UBA_FILTER && req.run==0x200000001ULL && req.ms==10000);
-    assert(uba_capture_format(req.profile)==UBA_FORMAT_FILTER);
+    assert(!req.fs && uba_capture_format(req.profile)==UBA_FORMAT_FILTER);
+    b[7]|=0x80;
+    assert(uba_decode_command(b,sizeof(b),&req)==UBA_START && req.fs && req.ms==10000);
+    b[7]&=0x7f;
     assert(req.bank[0]==4 && req.bank[1]==1000 && req.bank[2]==0xe2000001u);
     assert(!uba_validate_request(&req));
     req.bank[3]|=7u<<22; /* 2-byte compare would include CRC */
@@ -47,6 +50,9 @@ int main(void)
     assert(uba_decode_command(b,88,&req)==UBA_UNKNOWN);
     assert(uba_decode_command(b,16,&req)==UBA_START && req.profile==UBA_RAW);
     assert(uba_capture_format(req.profile)==UBA_FORMAT_RAW && !uba_validate_request(&req));
+    b[7]|=0x80;
+    assert(uba_decode_command(b,16,&req)==UBA_START && req.fs && req.ms==10000 && !uba_validate_request(&req));
+    b[7]&=0x7f;
     req.ms=43200000;
     assert(uba_validate_request(&req)==-EINVAL);
     memcpy(b,"TST1",4);

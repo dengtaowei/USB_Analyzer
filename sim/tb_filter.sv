@@ -1,7 +1,7 @@
 // File-driven full ULPI path. Each line is delay from prior SOP, byte count,
 // RX-error and the raw bytes. Output is the exact, padded HP page stream.
 module tb_filter;
-    bit clk=0,resetn=0,run=0,dir=0,nxt=0;
+    bit fs=0,clk=0,resetn=0,run=0,dir=0,nxt=0;
     bit [7:0] din;
     reg [522:0] cfg;
     wire [63:0] seen,enc,word,folded;
@@ -16,7 +16,7 @@ module tb_filter;
         .rules(cfg[522:11]),.payload_hits(payload_hits),
         .listen(1'b1),.dir(dir),.nxt(nxt),.din(din),.crc_ok(crc_ok),.payload_end(payload_end),
         .full(slot_full),.push(valid),.word(enc),.active(active),.dropped(dropped),.observed(seen));
-    filter_commit gate(.payload_hits(payload_hits),.cfg(cfg),.crc_ok(crc_ok),.payload_end(payload_end),
+    filter_commit gate(.fs(fs),.payload_hits(payload_hits),.cfg(cfg),.crc_ok(crc_ok),.payload_end(payload_end),
         .clk(clk),.resetn(resetn),.active(active),.in_push(valid),
         .in_word(enc),.in_full(slot_full),.full(full),.push(push),.word(word),
         .busy(busy),.filtered(folded),.oversize(over));
@@ -36,7 +36,7 @@ module tb_filter;
     reg [7:0] val;
     initial begin
         fd=$fopen("stim.txt","r"); outfd=$fopen("pages.txt","w");
-        if(!fd || !outfd || $fscanf(fd,"%h",cfg)!=1) $fatal(1,"input");
+        if(!fd || !outfd || $fscanf(fd,"%h %d",cfg,fs)!=2) $fatal(1,"input");
         repeat(5) @(negedge clk);
         resetn=1;run=1;
         while($fscanf(fd,"%d %d %d",delay_ticks,n,err)==3) begin
@@ -45,11 +45,14 @@ module tb_filter;
             dir=1;nxt=1;din=0;
             for(j=0;j<n;j=j+1) begin
                 if($fscanf(fd,"%h",val)!=1) $fatal(1,"byte");
-                @(negedge clk); din=val;
+                @(negedge clk); din=val;nxt=1;
+                if(fs) begin
+                    repeat(39) begin @(negedge clk);nxt=0;din=8'h10;end
+                end
             end
             if(err) begin @(negedge clk);nxt=0;din=8'h30; end
             @(negedge clk);dir=0;nxt=0;din=0;
-            prev=n+1+err;packets=packets+1;
+            prev=n*(fs ? 40 : 1)+1+err;packets=packets+1;
         end
         repeat(5) @(negedge clk);
         run=0;

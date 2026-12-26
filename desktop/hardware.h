@@ -10,6 +10,8 @@ public:
     enum class Mode { Raw, Filter };
     CapturePolicy()=default;
     static CapturePolicy fromJson(const QString &json);
+    bool fullSpeed() const {return fs;}
+    void setFullSpeed(bool enabled);
     Mode mode() const {return kind;}
     static int maxMs(Mode mode) {return mode==Mode::Raw ? 3600000 : 43200000;}
     int maxMs() const {return maxMs(kind);}
@@ -30,7 +32,7 @@ public:
     const QByteArray &registers() const {return bank;}
 private:
     Mode kind=Mode::Raw;
-    bool watch=false,only=false,window=false;
+    bool fs=false,watch=false,only=false,window=false;
     bool cut=false,sof=false,lpm=false,nak=false;
     bool stats=false;
     int armed=0,monitor=-1,period=-1;

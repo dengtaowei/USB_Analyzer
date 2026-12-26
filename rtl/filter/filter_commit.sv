@@ -3,7 +3,7 @@
 // No partial packet crosses the async FIFO. D0/D1/D2 describe one contiguous
 // interval and are emitted before the next retained packet or control word.
 module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
-    input wire clk, resetn, active,
+    input wire fs,clk, resetn, active,
     input wire [522:0] cfg, input wire [3:0] payload_hits, input wire crc_ok, input wire [111:0] payload_end,
     input wire in_push, input wire [63:0] in_word, output wire in_full,
     input wire full, output wire push, output reg [63:0] word,
@@ -93,12 +93,15 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
     wire [2:0] si=scan_ptr[2:0];
     wire available=scan_ptr!=wr;
     // A long DATA response can take over 1000 clocks to finish.
-    wire timeout=held!=0 && !available && index==0 && age>=TIMEOUT;
+    // At FS a token may still be waiting for the next PID after 120 ticks.
+    // Once its SOP arrives index!=0 protects the entire slow packet.
+    wire timeout=held!=0 && !available && index==0 &&
+                 (fs ? age>=uba_contract::UBA_FS_TOK_MAX : age>=TIMEOUT);
     wire split_epoch=available && boundary[si] && !fenced;
     wire fence=state==SCAN && (split_epoch || timeout);
     wire consider=state==SCAN && available && !split_epoch;
     wire [1:0] count,action;
-    capture_policy policy(.clk(clk),.resetn(resetn),.cfg(cfg),
+    capture_policy policy(.fs(fs),.clk(clk),.resetn(resetn),.cfg(cfg),
         .consider(consider),.fence(fence),.free_slot(held==0),.protect(bad[si]),
         .tick(stamp[si]),.current(bytes3[si]),.size(length[si]),
         .payload_hits(matches_at_end[si]),.trigger_id(trigger_id),

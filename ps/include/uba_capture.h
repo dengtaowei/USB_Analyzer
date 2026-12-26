@@ -6,12 +6,12 @@
  * supplies one complete command and never interprets filter settings. */
 enum uba_profile { UBA_RAW, UBA_TEST, UBA_FILTER };
 #include "uba_contract.h"
-enum { UBA_CAPS=UBA_CAP_STOP | UBA_CAP_FILTER | UBA_CAP_WATCH };
+enum { UBA_CAPS=UBA_CAP_STOP | UBA_CAP_FILTER | UBA_CAP_WATCH | UBA_CAP_FS | UBA_CAP_BUS };
 enum uba_op { UBA_UNKNOWN, UBA_QUERY, UBA_START, UBA_STOP, UBA_UPDATE };
 struct uba_request {
     enum uba_profile profile;
     uint64_t run;
-    unsigned extended;
+    unsigned extended, fs;
     uint32_t ms, bank[UBA_BANK_WORDS];
 };
 enum uba_op uba_decode_command(const uint8_t *data, size_t size, struct uba_request *out);

@@ -1,7 +1,7 @@
 """Capture control above an ordered transport. No archive or file ownership."""
 from typing import NamedTuple
 from .transport import read_exact, send_request, REQUEST, REPLY
-from ..contract import CAP_FILTER, CAP_WATCH
+from ..contract import CAP_FILTER, CAP_WATCH, CAP_FS, START_FS_BIT
 from ..hardware import BASE_BYTES, Effects, ResponsePolicy, effects, encode, PRESETS
 
 
@@ -25,7 +25,8 @@ class CapturePlan(NamedTuple):
         send_request(link, REQUEST.pack(b"CAP2", 0, 0))
         tag, err, caps = REPLY.unpack(read_exact(link, REPLY.size))
         if tag != b"CAP2" or err or (caps & self.capability) != self.capability:
-            raise ValueError("board does not support FILTER, update PL and PS firmware")
+            need = "FS" if self.capability & CAP_FS and not caps & CAP_FS else "FILTER"
+            raise ValueError("board does not support %s, update PL and PS firmware" % need)
 
     def block_length(self, link):
         tag, err, n = REPLY.unpack(read_exact(link, REPLY.size))
@@ -37,7 +38,9 @@ class CapturePlan(NamedTuple):
         return n
 
 
-def plan(run, ms, test=False, profile=None, bank=None):
+def plan(run, ms, test=False, profile=None, bank=None, speed="hs"):
+    if speed not in ("fs","hs") or (speed=="fs" and test):
+        raise ValueError("select FS or HS, selftest requires HS")
     if profile is None:
         profile = "filter" if bank is not None else "raw"
     if profile not in ("raw", "filter") or (test and profile != "raw"):
@@ -50,7 +53,13 @@ def plan(run, ms, test=False, profile=None, bank=None):
         if bank is not None:
             raise ValueError("hardware policy requires filter mode")
         cmd, cap, allowed = b"TST1" if test else b"REC1", 0, Effects()
+    if speed=="fs":
+        cap|=CAP_FS
+        if bank and len(bank)>BASE_BYTES:
+            opts=int.from_bytes(bank[80:84],"little")
+            if (opts>>31) and (opts>>21)&7:
+                raise ValueError("FS monitor period_uf must be a multiple of 8")
     limit = 3600000 if profile == "raw" else 43200000
     if not 0 < run < 2**64 or not 100 <= ms <= limit:
         raise ValueError("need a positive run ID and 100..%d ms" % limit)
-    return CapturePlan(profile, REQUEST.pack(cmd, ms, run) + (bank or b""), cap, allowed)
+    return CapturePlan(profile, REQUEST.pack(cmd, ms | ((speed=="fs")<<START_FS_BIT), run) + (bank or b""), cap, allowed)

@@ -58,6 +58,7 @@ class Capture(NamedTuple):
     hz: int
     records: object    # single-pass iterable of Packet and Notice
     version: int = 1   # UBA2 has explicit filtered intervals, even on a quiet bus
+    speed: int = UNKNOWN  # monitored link, independent of the upload transport
 
 
 class Decoded(NamedTuple):
@@ -70,7 +71,7 @@ class Decoded(NamedTuple):
     ep: Optional[int] = None
     payload: Optional[bytes] = None
     frame: Optional[int] = None
-    inferred: bool = False  # token association outside the HS hardware time window
+    inferred: bool = False  # token association without confirmed hardware timing
 
     @property
     def good(self):

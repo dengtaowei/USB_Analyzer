@@ -119,6 +119,7 @@ void Session::work(){
             if(marks.isEmpty() || (!batch.isEmpty() &&
                (before.s.packets-marks.last().state.s.packets>=200000 ||
                 pos-marks.last().offset>=48*1024*1024))){
+                before.s.intervals.clear();
                 before.s.recent.clear(); // Avoid retaining the last 256 plots per page.
                 marks.append({pos,before});
                 if(live) {displayPage=marks.size()-1;fresh.clear();}

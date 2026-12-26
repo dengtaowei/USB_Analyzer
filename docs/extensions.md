@@ -52,7 +52,7 @@ flowchart LR
 
 [usb_data_evidence](../rtl/filter/usb_data_evidence.sv) 与包编码器并行观察同一组字节，负责 DATA 的 CRC16 和尾部取样。[filter_commit](../rtl/filter/filter_commit.sv) 持有整包缓存，负责按序提交、超时、缺口和反压处理。遇到缺口或停止，未完成的候选必须结算。设备类、UVC 头和 PCM 格式由电脑解析。
 
-采集源在 `idle_bus` 为真时对齐。仅在 `accept` 为真时提交事件。首字节伴随 `sop && valid`，其余字节使用 `valid`，允许中间空拍。每包用一个独立的 `eop` 拍结束，同时给出 `rx_error` 或 `aborted`。物理端不支持反压，缺口要记账。当前时基固定 60 MHz，PS 连续流把包标为 HS，FILTER 只理解直连 HS。换速率或协议需要扩展能力协商、时基与判决器。
+采集源在 `idle_bus` 为真时对齐。仅在 `accept` 为真时提交事件。首字节伴随 `sop && valid`，其余字节使用 `valid`，允许中间空拍。每包用一个独立的 `eop` 拍结束，同时给出 `rx_error` 或 `aborted`。物理端不支持反压，缺口要记账。ULPI 时基固定为 60 MHz。[监听速率](speed.md)是采集会话属性。PS 在空闲时配置和读回 PHY，PL 在会话内锁定速率，解码器从块和包头取速率。新增速率要扩展能力协商、时序常量和判决器，设备类解析留在上位机。
 
 出口为单消费者的内部记录流，数据格式见[接口约定](interfaces.md)。原始包首字为 0x80 标签、48 位 tick 和 PID，中间字 0x07 加 7 个字节，尾字 0x40 加错误位和尾字节数。0xE0 声明缺口，0xF0 请求结束当前页，0xFF 请求结束本次采集。0xD0 至 0xD2 连续描述过滤区间。0xD3 至 0xD8 用于 [紧凑事务对](filter.md)。0xD9 描述 [首次触发](filter.md)。这层还没有 UBA 块头或 CRC。切换到 PL 直传还需要实现封块、队列、结束确认和传输协议。要同时保留 DDR 和网口两路，必须增加分发与独立队列，避免一个消费者提前取走另一个需要的数据。
 

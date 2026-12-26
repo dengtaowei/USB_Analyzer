@@ -15,7 +15,7 @@ struct uba_pages {
     uint32_t table[256], used, records, len;
     uint64_t run, block, first, seq, tick, last, gaps;
     enum uba_format format;
-    unsigned trigger_id, awaiting_token;
+    unsigned speed, trigger_id, awaiting_token;
     unsigned span_phase, pair_phase, terminal, closed;
     uint64_t span_end, filtered;
     uba_block_fn publish;

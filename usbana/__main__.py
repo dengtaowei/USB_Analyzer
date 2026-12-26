@@ -19,6 +19,7 @@ def main():
     record.add_argument("target", type=Path)
     record.add_argument("--run", required=True, type=int)
     record.add_argument("--ms", type=int, default=5000)
+    record.add_argument("--speed", choices=["hs", "fs"], default="hs", help="monitored bus speed (480 or 12 Mb/s)")
     record.add_argument("--profile", choices=["raw", "filter"],
                         help="default raw, filter defaults to lossless NAK compression")
     record.add_argument("--segments", type=int, default=1, help="independent rearmed captures with a timing manifest")
@@ -50,10 +51,20 @@ def main():
     replay.add_argument("--out",type=Path,help="new or empty report directory")
     for cmd in (record, replay):
         cmd.add_argument("--plugin", action="append", default=[], help="bot or trusted module:create")
+    bus = commands.add_parser("bus", help="list bus intervals as JSON lines, including HS blind time")
+    bus.add_argument("archive", type=Path)
     args = parser.parse_args()
     if not args.command:
-        parser.error("choose record, pull, pack or replay")
+        parser.error("choose record, pull, pack, replay or bus")
     try:
+        if args.command == "bus":
+            from .core.bus import intervals
+            with args.archive.open("rb") as stream:
+                for row in intervals(blocks.read(stream)):
+                    print(json.dumps(row))
+                if stream.read(1):
+                    raise ValueError("trailing bytes after LAST")
+            return
         if args.command == "record":
             from .io import live
             bank = encode(PRESETS[args.preset]) if args.preset else None
@@ -84,7 +95,7 @@ def main():
             with connect() as link:
                 stats = record_series(link, args.target, args.run, args.ms, args.segments,
                                       args.selftest, observers or None, args.profile, bank,
-                                      args.hardware if args.reload else None)
+                                      args.hardware if args.reload else None, speed=args.speed)
             if view is not None:
                 stats["wireshark"] = view.result
             if observer is not None:

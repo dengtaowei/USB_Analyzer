@@ -14,6 +14,7 @@ from itertools import islice
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from usbana.io.blocks import read
+from usbana.io.pairs import valid_delay
 from usbana.model import Packet, Notice
 from usbana.hardware import encode
 from usbana.pipeline import analyze
@@ -136,7 +137,7 @@ def expected_rules(spec,rows):
     compact,sliced,mark=set(),set(),None
     for i,(t,r) in enumerate(zip(rows,rows[1:]),2):
         a,b=decode(t),decode(r)
-        if not a.good or not b.good or not 8<=r.ticks-t.ticks<=64:
+        if not a.good or not b.good or not valid_delay(t.speed,r.ticks-t.ticks):
             continue
         if i>=3 and rows[i-3].raw[0]==0x78:
             continue
@@ -173,6 +174,7 @@ def expected_rules(spec,rows):
 
 def run():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--fs",action="store_true",help="sparse full-speed ULPI cycles")
     ap.add_argument("--source", type=Path)
     ap.add_argument("--first", type=int, default=1)
     ap.add_argument("--count", type=int, default=500)
@@ -194,13 +196,25 @@ def run():
             trace = read(stream)
             assert trace.hz == 60000000 and trace.version == 1
             rows = list(islice(trace.records, args.first-1, args.first-1+args.count))
-        assert rows and all(isinstance(p, Packet) and p.speed == 2 for p in rows)
+        assert rows and all(isinstance(p, Packet) and p.speed == (1 if args.fs else 2) for p in rows)
         if args.hardware:
             spec=json.loads(args.hardware.read_text(encoding="utf-8-sig"))
         assert not spec.get("sof") and not spec.get("lpm")
         compact,sliced,mark=expected_rules(spec,rows)
     elif args.hardware:
         ap.error("--hardware requires --source")
+    elif args.fs:
+        spec={"in_nak":True, "rules":[dict(action="trigger",direction="setup",mask=65535,value=0x680),
+              dict(action="slice",direction="in",endpoints=[3],min_payload=64)]}
+        samples=[(40,token(0x2d,0,0)),(240,data(bytes.fromhex("8006000100001200"))),(760,b"\xd2")]
+        for dt in (149,150,200,255,256):
+            tick=samples[-1][0]+500
+            samples.extend([(tick,token(0x69)),(tick+dt,b"\x5a")])
+        for n in (64,192,1023):
+            tick=samples[-1][0]+len(samples[-1][1])*40+500
+            samples.extend([(tick,token(0x69,9,3)),(tick+200,data(bytes(n)))])
+        rows=[Packet(i,t,p,1) for i,(t,p) in enumerate(samples,1)]
+        compact,sliced,mark=expected_rules(spec,rows)
     elif args.priority:
         spec,rows=rule_vectors()
         compact,sliced,mark=expected_rules(spec,rows)
@@ -215,7 +229,7 @@ def run():
         bank=encode(spec)
         # PS consumes post_ms locally, the PL receives 11 option bits and 4 slots.
         packed=(int.from_bytes(bank[8:], "little") << 11) | int.from_bytes(bank[:4], "little")
-        print("%x" % packed, file=f)
+        print("%x %d" % (packed,args.fs), file=f)
         last = rows[0].ticks-40
         for p in rows:
             print(p.ticks-last, len(p.raw), int(p.rx_error),
@@ -235,7 +249,7 @@ def run():
             call(v/"xvlog.bat", "post.v", v.parent/"data/verilog/src/glbl.v")
             libs = ["-L","unisims_ver","glbl"]
         else:
-            files.extend(["rtl/filter/hs_idle_policy.sv","rtl/filter/data_rules.sv", "rtl/filter/transaction_match.sv",
+            files.extend(["rtl/filter/uba_contract.sv","rtl/filter/hs_idle_policy.sv","rtl/filter/data_rules.sv", "rtl/filter/transaction_match.sv",
                           "rtl/filter/capture_policy.sv","rtl/filter/filter_commit.sv"])
         call(v/"xvlog.bat", "-sv", *[ROOT/x for x in files+["sim/tb_filter.sv"]])
         call(v/"xelab.bat", "tb_filter", *libs, "-timescale", "1ns/1ps", "-s", "flt")
@@ -243,7 +257,7 @@ def run():
         call(v/"xsim.bat", "flt", "-runall", stdout=f, stderr=subprocess.STDOUT)
     assert "FILTER PASS" in (out/"run.log").read_text(errors="replace")
     with (out/"pages.txt").open("rb") as f, (out/"result.uba").open("wb") as g:
-        call(exe, stdin=f, stdout=g)
+        call(exe, "fs" if args.fs else "hs", stdin=f, stdout=g)
     with (out/"result.uba").open("rb") as f:
         got = list(read(f).records)
     notices=[p for p in got if isinstance(p,Notice)]
@@ -254,7 +268,7 @@ def run():
         print("Trigger",mark)
     assert len(rows) == len(got), (len(rows), len(got))
     for i, (p,q) in enumerate(zip(rows,got),1):
-        assert q.seq==i and q.ticks-got[0].ticks==p.ticks-rows[0].ticks, i
+        assert q.speed==p.speed and q.seq==i and q.ticks-got[0].ticks==p.ticks-rows[0].ticks, i
         assert q.packed_nak == (i in compact) and bool(q.original) == (i in sliced), i
         assert q.wire_size == len(p.raw) and q.rx_error == p.rx_error, i
         if q.original:

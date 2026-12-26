@@ -1,0 +1,9 @@
+{
+  "pre_ms": 100,
+  "post_ms": 100,
+  "steps": [
+    {"event": "suspend"},
+    {"event": "resume", "actions": ["mark"]},
+    {"event": "sof", "actions": ["trigger"]}
+  ]
+}

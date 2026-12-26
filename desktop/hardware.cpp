@@ -9,6 +9,10 @@
 #include <QVariant>
 
 namespace uba {
+void CapturePolicy::setFullSpeed(bool enabled){
+    require(!enabled || period<=0 || !(period%8),"FS 的周期必须是完整帧，period_uf 应为 8 的倍数");
+    fs=enabled;
+}
 namespace {
 u32 number(QJsonObject &obj,const QString &key,u32 fallback,u32 hi){
     auto x=obj.take(key);

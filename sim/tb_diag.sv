@@ -8,7 +8,7 @@ module tb;
  wire [13:0] idx;
  wire [63:0] record_data;
  wire [191:0] diag;
- monitor_diag dut(clk,resetn,dir,nxt,din,dout,stp,oe,ctrl,status,id,act,count,we,idx,record_data,diag);
+ monitor_diag dut(clk,resetn,dir,nxt,din,dout,stp,oe,ctrl,1'b0,,,status,id,act,count,we,idx,record_data,diag,1'b0,);
  always #5 clk=!clk;
  always @(posedge clk) begin
    if(oe && dir) $fatal(1,"collision");

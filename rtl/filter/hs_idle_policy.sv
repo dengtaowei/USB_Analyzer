@@ -1,12 +1,12 @@
-// Ordered metadata decisions for a direct HS link, 60 MHz timestamps.
+// Ordered metadata decisions for a direct FS/HS link, 60 MHz timestamps.
 // This module does not own packet RAM. Reserve room for all undecided packets.
 // Fence before changing enable, at each summary boundary, on discontinuity,
 // pending timeout and before finishing. A fence releases all pending packets.
 // Release the oldest 'count' descriptors together. KEEP is always the fallback.
 module hs_idle_policy (
-    input wire clk, rst_n,
+    input wire fs,clk, rst_n,
     input wire [1:0] enable,       // bit 0 SOF, bit 1 repeated LPM-NYET
-    input wire fence, valid, protect, // protect includes !HS, RX error, incomplete
+    input wire fence, valid, protect, // protect includes RX error, incomplete
     input wire [47:0] tick,        // SOP tick, not the descriptor arrival time
     input wire [15:0] wire_len,    // includes PID and CRC
     input wire [23:0] prefix,      // low byte arrives first
@@ -36,9 +36,11 @@ module hs_idle_policy (
     reg [17:0] key, candidate; // attributes, device address
     wire [47:0] spacing=tick-sof_tick;
     wire [47:0] delta=tick-last_tick;
-    wire regular=have_sof && spacing>=7468 && spacing<=7532;
+    import uba_contract::*;
+    wire regular=have_sof && (fs ? (spacing>=UBA_FS_SOF-64 && spacing<=UBA_FS_SOF+64)
+                                 : (spacing>=UBA_HS_SOF-32 && spacing<=UBA_HS_SOF+32));
     wire next_frame=field_bits==(frame+11'd1);
-    wire aligned=(phase==7) ? next_frame : field_bits==frame;
+    wire aligned=(fs || phase==7) ? next_frame : field_bits==frame;
 
     task automatic clear_context;
         begin
@@ -75,7 +77,7 @@ module hs_idle_policy (
                     count<=pending+1'b1;
                     clear_context();
                 end
-            end else if (pid==8'hf0) begin
+            end else if (!fs && pid==8'hf0) begin
                 if (token_ok && field_bits>0 && field_bits<128) begin
                     candidate[6:0]<=field_bits[6:0];
                     pending<=1;

@@ -1,6 +1,6 @@
 # FILTER 事件引擎使用说明
 
-适用于 USB3300 高速直连监听、SD 事件版和配套 USB Scope。JP1 保持断开，重启前拔空 J4 两个 USB 口，等待系统报告监听已就绪后再连接被测总线。Windows 通过底板 USB_Slave 使用 PS USB0。日常采集无需输入串口命令。
+适用于 USB3300 [高速或全速直连监听](speed.md)、SD 事件版和配套 USB Scope。JP1 保持断开，重启前拔空 J4 两个 USB 口，等待系统报告监听已就绪后再连接被测总线。Windows 通过底板 USB_Slave 使用 PS USB0。日常采集无需输入串口命令。
 
 ## 先试一次枚举
 
@@ -18,6 +18,18 @@ python -m usbana record build/fault.uba --run 902 --ms 60000 --preset fault --se
 python -m usbana record build/edit.uba --run 905 --ms 60000 --hardware examples/events.json --reload
 python -m usbana record build/traffic.uba --run 906 --ms 10000 --preset traffic
 ```
+
+## 恢复后的第一个 SOF
+
+在 FILTER 的事件编辑器中导入 [resume-sof.json](../examples/resume-sof.json)，或在项目根目录执行以下命令。测试全速设备时将 `hs` 改为 `fs`。
+
+```powershell
+python -m usbana record build/wake-sof.uba --run 907 --ms 60000 --speed hs --hardware examples/resume-sof.json
+```
+
+S1 等待挂起，S2 标记恢复判定，S3 在随后首个校验通过的 SOF 触发。该示例保留前后各 100 ms，包窗口可能只覆盖挂起的末尾。要查看实际挂起与 K 信号时长，请打开「总线事件」。若从挂起中途开始监听且没有观测到 Suspend，可删除第一步。
+
+[总线观察器](../rtl/frontend/bus_monitor.sv)统一产生线态判定和包静默提示。进入空闲、恢复活动或长 SE0 时，已编程的步骤继续有效。旧事务配对、帧号比较和 Toggle 跟踪在上下文失效时清空。真实采集缺口或切换程序会让步骤从头开始。已有通信后，`bus_idle` 到下次 SOP 之间暂停步骤超时，`min_ticks`、`max_ticks` 和触发后的停采时间始终按实际经过的拍数计算。
 
 ## 分层与动作
 
@@ -51,9 +63,9 @@ python -m usbana record build/traffic.uba --run 906 --ms 10000 --preset traffic
 | next / timeout_next | 以 1 起算。成功默认下一步，末步回到第一步。超时默认回到第一步 |
 | actions / on_timeout | 列表可组合 mark、trigger、pulse。缺省末步触发，其余步骤只推进。超时默认无动作。silence 用 actions 定义到期动作。每代配置分别锁存首个标记和触发，计数仍累计 |
 
-token 的直接响应按相邻 8–64 拍关联，response_timeout 是在途令牌超过该窗口的候选事件。长 DATA 后握手从包尾计时。retry 和 toggle 要求明确地址、非零端点、方向，且由使用者确认是 Bulk 或普通中断，监视 DATA0/1 与 ACK/NYET。在控制、等时、高带宽和 SPLIT 场景不要据此判错。匹配状态只维护当前步骤的目标管道。遇到缺口或不可靠上下文会清除关联。
+token 的直接响应在 HS 下按相邻 8–64 拍关联，FS 下按 150–255 拍关联，response_timeout 是在途令牌超过该窗口的候选事件。长 DATA 后握手从包尾计时，FS 窗口为 28–140 拍。retry 和 toggle 要求明确地址、非零端点、方向，且由使用者确认是 Bulk 或普通中断，监视 DATA0/1 与 ACK/NYET。在控制、等时、高带宽和 SPLIT 场景不要据此判错。匹配状态只维护当前步骤的目标管道。遇到缺口或不可靠上下文会清除关联。
 
-sof_error 检查相邻 SOF 的间隔是否落在 7468–7532 拍和帧号是否前进超过 1。bus_idle 代表已有活动后约 3 ms 无包，activity 为后续活动，se0_long 为观察到约 10 ms 持续 SE0。它们是挂起、恢复或复位的候选线索。单凭高速 ULPI 记录无法确认总线电气状态。静默、超时和缺期也不能直接归因于设备。
+sof_error 在 HS 下检查相邻 SOF 的间隔是否落在 7468–7532 拍和帧号是否前进超过 1。FS 下要求间隔 59936–60064 拍，帧号模 2048 前进 1。FS 的 period_uf 仍以 125 µs 为单位，需为 8 的倍数。bus_idle 代表已有活动后约 3 ms 无包，activity 为后续活动，se0_long 为 FS 观察到 J 后约 10 ms 的持续 SE0。它们是挂起、恢复或复位的候选线索。单凭高速 ULPI 记录无法确认总线电气状态。静默、超时和缺期也不能直接归因于设备。
 
 ## 窗口和长录制
 

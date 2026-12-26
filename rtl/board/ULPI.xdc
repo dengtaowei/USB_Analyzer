@@ -13,4 +13,6 @@ set_property -dict {PACKAGE_PIN Y7 IOSTANDARD LVCMOS33} [get_ports {ULPI_CLK}]
 set_property -dict {PACKAGE_PIN Y8 IOSTANDARD LVCMOS33} [get_ports {ULPI_DIR}]
 set_property -dict {PACKAGE_PIN W9 IOSTANDARD LVCMOS33} [get_ports {ULPI_NXT}]
 set_property -dict {PACKAGE_PIN V10 IOSTANDARD LVCMOS33 DRIVE 8 SLEW SLOW} [get_ports {ULPI_STP}]
+# DATA0 is TX_ENABLE during USB3300 3-pin entry/exit. Keep it inactive.
+set_property PULLDOWN TRUE [get_ports ULPI_D0]
 create_clock -name ulpi_clk -period 16.667 [get_ports ULPI_CLK]

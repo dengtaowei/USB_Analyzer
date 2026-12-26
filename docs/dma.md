@@ -1,6 +1,6 @@
 # J4 连续采集与 PS USB0 上传
 
-适用于领航者 Zynq-7020、USB3300 模块与 V3.9 底板。本版本在 Windows 用 WinUSB 发起一次有时限的高速录制，PL 和 PS 同时采集与上传。旧的 [BRAM 快照](ps-usb0.md) 单独保留。网络后端仍为预留接口。
+适用于领航者 Zynq-7020、USB3300 模块与 V3.9 底板。本版本在 Windows 用 WinUSB 发起一次有时限的 [HS 或 FS 录制](speed.md)，PL 和 PS 同时采集与上传。旧的 [BRAM 快照](ps-usb0.md) 单独保留。网络后端仍为预留接口。
 
 ## 从已初始化的设备录制
 

@@ -11,7 +11,7 @@ static int emit(void *ctx,const uint8_t *block,size_t bytes)
     struct output *o=ctx;
     assert(bytes>=64 && !memcmp(block,"UBA",3));
     o->calls++;
-    if (block[56]) o->finals++;
+    if (block[56]&1) o->finals++;
     return o->error;
 }
 int main(void)

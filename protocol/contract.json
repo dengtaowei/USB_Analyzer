@@ -2,9 +2,23 @@
   "capabilities": {
     "STOP": 2,
     "FILTER": 16,
-    "WATCH": 32
+    "WATCH": 32,
+    "FS": 64,
+    "BUS": 128
+  },
+  "timing": {
+    "FS_SOF": 60000,
+    "HS_SOF": 7500,
+    "FS_TOK_MIN": 150,
+    "FS_TOK_MAX": 255,
+    "HS_TOK_MIN": 8,
+    "HS_TOK_MAX": 64,
+    "FS_ACK_MIN": 28,
+    "FS_ACK_MAX": 140
   },
   "layout": {
+    "START_FS_BIT": 31,
+    "BLOCK_SPEED_SHIFT": 8,
     "FILTER_WORDS": 18,
     "OPTIONS_WORDS": 4,
     "STEP_WORDS": 11,
@@ -18,7 +32,8 @@
     "COUNTS": 6,
     "OMIT": 2,
     "RECFG": 3,
-    "STAT": 21
+    "STAT": 21,
+    "BUS": 4
   },
   "events": [
     {
@@ -151,6 +166,24 @@
       "id": 24,
       "name": "error",
       "label": "综合错误"
+    },
+    {
+      "id": 25,
+      "name": "reset",
+      "label": "Reset 候选",
+      "bus": true
+    },
+    {
+      "id": 26,
+      "name": "suspend",
+      "label": "Suspend 总线挂起",
+      "bus": true
+    },
+    {
+      "id": 27,
+      "name": "resume",
+      "label": "Resume 恢复信号",
+      "bus": true
     }
   ]
 }

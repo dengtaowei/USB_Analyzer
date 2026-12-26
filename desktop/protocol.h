@@ -39,11 +39,22 @@ struct Packet {
     QString summary() const;
     QString request() const;
 };
+struct BusInterval {
+    enum { Reset=1, Suspend=2, Resume=3, Blind=4 };
+    enum { Open=1, Cut=2, Left=4, Estimate=8, Candidate=16 };
+    int kind=0, flags=0;
+    u64 first=0, last=0, qualified=0;
+};
 struct Stats {
+    std::array<u64,5> busCounts{};
+    u64 busTotal=0,blindTicks=0;
+    BusInterval pendingBus;
+    QVector<BusInterval> intervals;
     u64 packedNak=0,sliced=0,omitted=0;
     u64 run=0,hz=0,blocks=0,packets=0,filtered=0,foldedSof=0,lpmGroups=0,lost=0,
         gaps=0,errors=0,notices=0,setup=0,bytes=0,lastTick=0;
     int version=0,triggerRule=0;
+    unsigned speedMask=0,linkSpeed=0;
     u32 watchCause=0;
     u64 statsRows=0,statsPackets=0,skipped=0;
     bool clipped=false,hasWindow=false,hasOmit=false,hasUpdates=false;
@@ -58,7 +69,7 @@ struct Stats {
     u64 total() const {return packets+filtered+lost+statsPackets;}
 };
 // Boundary occurs before packet 'before', possibly at the end of the block.
-struct Boundary { int before; u64 seq,tick; int kind; QByteArray body{}; };
+struct Boundary { int before; u64 seq,tick; int kind; QByteArray body{}; BusInterval bus{}; };
 struct Decoder {
     Stats s;
     u64 nextSequence()const{return next;}

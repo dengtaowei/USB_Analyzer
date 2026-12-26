@@ -1,5 +1,6 @@
 """USB packet decoding and conservative Token association for direct FS/HS links."""
-from ..model import Decoded, HS, Notice
+from ..model import Decoded, FS, HS, Notice
+from ..contract import FS_TOK_MIN, FS_TOK_MAX, HS_TOK_MIN, HS_TOK_MAX
 
 PID = "EXT OUT ACK DATA0 PING SOF NYET DATA2 SPLIT IN NAK DATA1 PRE_ERR SETUP STALL MDATA".split()
 TOKENS = {"IN", "OUT", "SETUP", "PING"}
@@ -99,8 +100,9 @@ class TokenTracker:
                           (tok.pid == "OUT" or decoded.pid == "ACK")))
             if adjacent and (data or handshake):
                 dt = packet.ticks - prev.packet.ticks - (0 if after_token else prev.packet.wire_size)
-                inferred = (prev.inferred or packet.speed != HS or self.hz != 60000000 or
-                            not (8 if after_token else 4) <= dt <= 64)
+                timed = ((packet.speed == FS and after_token and FS_TOK_MIN <= dt <= FS_TOK_MAX) or
+                         (packet.speed == HS and (HS_TOK_MIN if after_token else 4) <= dt <= HS_TOK_MAX))
+                inferred = prev.inferred or self.hz != 60000000 or not timed
                 decoded = decoded._replace(token=tok.pid, token_seq=tok.packet.seq, inferred=inferred,
                                            addr=tok.addr, ep=tok.ep)
                 if data and decoded.good:

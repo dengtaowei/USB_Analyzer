@@ -2,13 +2,23 @@
 import struct
 import zlib
 from .pairs import expand_pair, pack_pair
-from ..model import Capture, Packet, Notice, SPEEDS, FilteredSpan
+from ..model import Capture, Packet, Notice, SPEEDS, FilteredSpan, HS
+from ..contract import BLOCK_SPEED_SHIFT
 
 HEADER = struct.Struct("<4sHHQQQIIQQII")
 RECORD = struct.Struct("<QQBBHHH")
 SPAN = struct.Struct("<QQQIIII")
 BLOCK_SIZE = 65536
 LAST = 1
+
+
+def link_speed(flags):
+    rate = flags >> BLOCK_SPEED_SHIFT
+    if flags & ~(LAST | (3 << BLOCK_SPEED_SHIFT)) or rate not in SPEEDS.values():
+        raise ValueError("invalid block flags or link speed")
+    return rate
+
+
 EVENTS = ("packet", "gap", "reset", "filtered", "truncated", "mark", "clock_loss")
 
 
@@ -49,9 +59,13 @@ def _encode(obj, version):
 def _entries(capture, version):
     previous = None
     for item in capture.records:
+        if isinstance(item, Packet) and capture.speed and item.speed != capture.speed:
+            raise ValueError("inconsistent capture speed")
         if isinstance(item, Packet) and (item.original or item.packed_nak):
             if not isinstance(previous, Packet) or version != 2 or capture.hz != 60000000:
                 raise ValueError("compact pairs require an adjacent token and UBA2")
+            if previous.speed != (capture.speed or HS):
+                raise ValueError("declare capture speed for FS pairs")
             body = pack_pair(previous, item)
             head = RECORD.pack(previous.ticks, previous.seq, 7, 0, 0, len(body), 0)
             yield previous.seq, head+body+bytes(-len(body) % 8)
@@ -70,6 +84,8 @@ def blocks(capture, version=None):
     if version not in (1, 2):
         raise ValueError("unknown UBA version")
     magic = b"UBA2" if version == 2 else b"UBA1"
+    if capture.speed not in SPEEDS.values():
+        raise ValueError("unknown capture speed")
     if capture.hz <= 0:
         raise ValueError("invalid timebase")
     buf = bytearray()
@@ -77,7 +93,7 @@ def blocks(capture, version=None):
 
     def seal(flags):
         h = HEADER.pack(magic, version, HEADER.size, capture.run, index, capture.hz,
-                        len(buf), count, first, last, flags, 0)[:-4]
+                        len(buf), count, first, last, flags | capture.speed << BLOCK_SPEED_SHIFT, 0)[:-4]
         return h + struct.pack("<I", zlib.crc32(buf, zlib.crc32(h))) + buf
 
     for seq, record in _entries(capture, version):
@@ -110,8 +126,9 @@ def decode_block(h, buf):
         raise ValueError("invalid UBA block size")
     magic, version, size, run, index, hz, length, count, first, last, flags, crc = HEADER.unpack(h)
     if ((magic, version) not in ((b"UBA1", 1), (b"UBA2", 2))
-            or size != HEADER.size or length != len(buf) or flags & ~LAST or not hz):
+            or size != HEADER.size or length != len(buf) or not hz):
         raise ValueError("unsupported UBA header")
+    rate = link_speed(flags)
     if zlib.crc32(buf, zlib.crc32(h[:-4])) != crc:
         raise ValueError("block %d CRC mismatch" % index)
     records, pos, entries, end_seq = [], 0, 0, 0
@@ -130,9 +147,9 @@ def decode_block(h, buf):
         if kind == 7:
             if version != 2 or speed or f or hz != 60000000:
                 raise ValueError("bad compact pair flags")
-            records.extend(expand_pair(seq, tick, data))
+            records.extend(expand_pair(seq, tick, data, rate or HS))
         elif not kind:
-            if not n or speed not in SPEEDS.values() or f & ~1:
+            if not n or speed not in SPEEDS.values() or (rate and speed != rate) or f & ~1:
                 raise ValueError("bad packet record")
             records.append(Packet(seq, tick, data, speed, bool(f)))
         else:
@@ -151,7 +168,7 @@ def decode_block(h, buf):
         pos = padded
     if count != entries or (count and (records[0].seq, end_seq) != (first, last)):
         raise ValueError("record directory mismatch")
-    if not count and (not flags or first or last):
+    if not count and (not (flags & LAST) or first or last):
         raise ValueError("invalid empty block")
     return run, index, hz, flags, records, version
 
@@ -172,6 +189,8 @@ def read(stream):
         block = first
         while True:
             run, idx, hz, flags, records, version = block
+            if link_speed(flags) != link_speed(first[3]):
+                raise ValueError("link speed changed")
             if version != first[5]:
                 raise ValueError("UBA version changed")
             if run != first[0] or hz != first[2] or idx < expected:
@@ -184,4 +203,4 @@ def read(stream):
                 return
             expected = idx + 1
             block = _next(stream)
-    return Capture(first[0], first[2], items(), first[5])
+    return Capture(first[0], first[2], items(), first[5], link_speed(first[3]))

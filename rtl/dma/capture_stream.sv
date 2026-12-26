@@ -2,7 +2,10 @@
 // valid && ready during normal operation. Abort a run on source_failed.
 // Consume the terminal word before switching sessions.
 module capture_stream (
- input wire clk,resetn,pclk,release_n,listen,dir,nxt,input wire [7:0] din,
+ input wire clk,resetn,pclk,release_n,phy_fs,listen,dir,nxt,input wire [7:0] din,
+ input wire [1:0] line_state,output wire probe,input wire bus_pop,
+ output wire [31:0] wake_trace,
+ output wire bus_valid,bus_loss,output wire [127:0] bus_item,
  input wire [2:0] command,
  input wire [522:0] cfg,
  input wire [1535:0] watch_cfg, input wire [31:0] generation,
@@ -22,11 +25,16 @@ module capture_stream (
  wire [63:0] word,head,encoded,kept,seen,folded;
  wire [31:0] losses,oversize;
  wire capture_push,slot_full,gate_push,draining;
- reg filter_mode;
+ wire ready=release_n && !wr_busy;
+ reg filter_mode,fs;
+ // PHY status and this latch are both in pclk. Configuration remains
+ // immutable for the run, including any queued descriptors during drain.
+ always @(posedge pclk)
+   if(!ready) fs<=0;
+   else if(!active && !draining) fs<=phy_fs && !c2[1];
  wire crc_ok;
  wire [111:0] payload_end;
  wire [3:0] payload_hits;
- wire ready=release_n && !wr_busy;
  // Change path only with the source stopped and the old terminal delivered.
  always @(posedge pclk) begin
    if(!ready) filter_mode<=0;
@@ -76,8 +84,22 @@ module capture_stream (
  end
  cdc_snapshot #(.WIDTH(576)) watch_return(.src_clk(pclk),.dst_clk(clk),
     .src({ack,epoch,summary}),.dst({acknowledged,applied,watch_status}));
- watch_engine monitor(.clk(pclk),.resetn(ready),.active(active && filter_mode),
-   .valid(valid),.sop(sop),.eop(eop),.rx_error(rx_error),.aborted(aborted),.cmd(cmd),
+ wire [2:0] bus_hit,bus_hint;
+ wire asleep;
+ wire bus_push;
+ wire [31:0] wake_samples;
+ cdc_snapshot #(.WIDTH(32)) wake_cdc(.src_clk(pclk),.dst_clk(clk),
+     .src(wake_samples),.dst(wake_trace));
+ wire [127:0] bus_record;
+ bus_monitor observer(.clk(pclk),.resetn(ready),.active(active && !c2[1]),.fs(fs),
+   .sop(sop),.eop(eop),.ticks(ticks),.line_state(line_state),
+   .phy_ready(listen),.phy_fs(phy_fs),.probe(probe),
+   .hit(bus_hit),.bus_hint(bus_hint),.asleep(asleep),.aborted(aborted),.wake_samples(wake_samples),.push(bus_push),.item(bus_record));
+ bus_queue sideband(.pclk(pclk),.release_n(release_n),.clk(clk),.active(active),
+   .push(bus_push),.pop(bus_pop),.item(bus_record),
+   .valid(bus_valid),.loss(bus_loss),.head(bus_item));
+ watch_engine monitor(.bus_hit(bus_hit),.bus_hint(bus_hint),.asleep(asleep),.fs(fs),.clk(pclk),.resetn(ready),.active(active && filter_mode),
+   .valid(valid),.sop(sop),.eop(eop),.rx_error(rx_error),.aborted(aborted),
    .crc_ok(crc_ok),.data(data),.ticks(ticks),.observed(seen),
    .discontinuity(losses!=lost_prev),.external_pin(external_pin),
    .program_words(program_words),.generation(epoch),.data_trigger(data_trigger),
@@ -86,11 +108,11 @@ module capture_stream (
  stream_encoder ingress(.clk(pclk),.resetn(ready),
    .rules(frozen[522:11]),.payload_hits(payload_hits),
    .ticks(ticks),.valid(valid),.sop(sop),.eop(eop),.rx_error(rx_error),.aborted(aborted),.cmd(cmd),.data(data),
-   .run(c2[0] && !halted && !stop_due),.test_mode(c2[1]),.listen(listen),.dir(dir),.nxt(nxt),.din(din),
+   .run(c2[0] && !halted && !stop_due),.test_mode(c2[1]),.listen(listen && !probe && phy_fs==fs),.dir(dir),.nxt(nxt),.din(din),
    .crc_ok(crc_ok),.payload_end(payload_end),
    .full(filter_mode ? slot_full : full),.push(capture_push),.word(encoded),
    .active(active),.dropped(losses),.observed(seen));
- filter_commit gate(.data_trigger(data_trigger),.data_stamp(data_stamp),.payload_hits(payload_hits),.clk(pclk),.resetn(ready),.active(active && filter_mode),
+ filter_commit gate(.fs(fs),.data_trigger(data_trigger),.data_stamp(data_stamp),.payload_hits(payload_hits),.clk(pclk),.resetn(ready),.active(active && filter_mode),
    .cfg(frozen),.crc_ok(crc_ok),.payload_end(payload_end),
    .in_push(capture_push && filter_mode),.in_word(encoded),.in_full(slot_full),
    .full(full),.push(gate_push),.word(kept),.busy(draining),.filtered(folded),

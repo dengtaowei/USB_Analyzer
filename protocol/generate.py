@@ -17,7 +17,7 @@ def render():
     words = raw["layout"].copy()
     words["EXT_WORDS"] = words["OPTIONS_WORDS"] + words["STEPS"]*words["STEP_WORDS"]
     words["BANK_WORDS"] = words["FILTER_WORDS"] + words["EXT_WORDS"]
-    values = {**words, **{"CAP_"+k:v for k,v in raw["capabilities"].items()},
+    values = {**words, **raw["timing"], **{"CAP_"+k:v for k,v in raw["capabilities"].items()},
               **{"FIELDS_"+k:v for k,v in raw["metadata"].items()},
               **{"EV_"+e["name"].upper():e["id"] for e in events}, "EVENT_COUNT":len(ids)}
     for prop in ("payload","bus"):

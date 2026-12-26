@@ -21,6 +21,7 @@ void Analysis::feed(const QVector<Packet> &packets,const QVector<Boundary> &mark
         int i=0;
         for(const auto &m:markers){
             while(i<m.before)sink.accept(packets[i++],hz);
+            if(m.bus.kind)sink.busInterval(m.bus);
             if(m.kind==5)sink.metadata(m.seq,m.tick,m.body);
             else sink.boundary(m.seq,m.tick,m.kind);
         }

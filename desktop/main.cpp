@@ -16,7 +16,7 @@ using namespace uba;
 // Headless verification uses exactly the same session, page decoder and filter.
 static int inspect(QCoreApplication &app) {
     QCommandLineParser cli;
-    for (QString s:{"inspect","json","capture-ms","stop-ms","filter","export","page","streams","hardware"})
+    for (QString s:{"inspect","json","speed","capture-ms","stop-ms","filter","export","page","streams","hardware"})
         cli.addOption({s,s,"value"});
     cli.addOption({"all-sof","show SOF"});
     cli.process(app);
@@ -33,6 +33,11 @@ static int inspect(QCoreApplication &app) {
             job.policy=CapturePolicy::fromJson(QString::fromUtf8(spec.readAll()));
             j["hardware"]=QString::fromLatin1(job.policy.registers().toHex());
         }
+        if(cli.isSet("speed")){
+            const auto speed=cli.value("speed").toLower();
+            require(cli.isSet("capture-ms") && (speed=="fs" || speed=="hs"),"实时采集速率应为 fs 或 hs");
+            job.policy.setFullSpeed(speed=="fs");
+        }
         require(!cli.isSet("capture-ms") || (job.ms>=100 && job.ms<=job.policy.maxMs()),"时间超出范围");
         Filter filter;filter.hideSof=!cli.isSet("all-sof");filter.parse(cli.value("filter"));
         auto services=desktopServices();
@@ -48,6 +53,14 @@ static int inspect(QCoreApplication &app) {
         }
         require(update.error.isEmpty(),update.error);
         auto &s=update.stats;
+        if(s.speedMask)j["speed"]=s.speedMask==2?"fs":s.speedMask==4?"hs":"mixed/unknown";
+        j["busEvents"]=double(s.busTotal);
+        j["blindTicks"]=double(s.blindTicks);
+        QJsonArray intervals;
+        for(const auto &row:s.intervals)
+            intervals.append(QJsonObject{{"kind",row.kind},{"flags",row.flags},
+                {"start",double(row.first)},{"end",double(row.last)},{"ticks",double(row.last-row.first)}});
+        j["busIntervals"]=intervals;
         if(s.triggerRule){
             j["triggerRule"]=s.triggerRule;j["triggerSeq"]=double(s.triggerSeq);
             j["triggerTick"]=double(s.triggerTick);

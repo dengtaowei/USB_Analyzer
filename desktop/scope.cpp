@@ -1,4 +1,5 @@
 #include "scope.h"
+#include "busview.h"
 #include "hardware.h"
 #include "watcheditor.h"
 #include "scopeagent.h"
@@ -42,11 +43,13 @@ class Scope final:public QMainWindow {
     PacketTable model;
     QTableView *table=new QTableView;
     Timeline *graph=new Timeline(&model);
+    QPushButton *busToggle=button("总线事件");
+    BusView *busView=new BusView;
     QPushButton *isoToggle=button("等时分析");
     StreamView *streams=new StreamView;
     std::shared_ptr<iso::Analyzer> streamAnalyzer;
     iso::Snapshot streamData;
-    QComboBox *mode=new QComboBox,*pid=new QComboBox,*addr=new QComboBox,*ep=new QComboBox;
+    QComboBox *speed=new QComboBox,*mode=new QComboBox,*pid=new QComboBox,*addr=new QComboBox,*ep=new QComboBox;
     QSpinBox *duration=new QSpinBox;
     QLineEdit *expr=new QLineEdit;
     QLineEdit *hardware=new QLineEdit;
@@ -149,9 +152,15 @@ void Scope::layoutUi(){
     mode->setToolTip("RAW 全量采集。FILTER 可汇总空闲、压缩轮询，并按顺序执行最多四条保留、截短或触发规则。");
     duration->setRange(1,CapturePolicy().maxMs()/1000);duration->setValue(60);duration->setSuffix(" 秒");duration->setMinimumWidth(90);
     tools->addWidget(go);tools->addWidget(stop);tools->addSpacing(10);
+    speed->addItem("HS  480 Mb/s","hs");speed->addItem("FS  12 Mb/s","fs");
+    speed->setToolTip("J4 被测总线速率，开始采集时应用。根据被测设备实际速率手动选择。");
+    tools->addWidget(text("监听","hint"));tools->addWidget(speed);
     tools->addWidget(text("模式","hint"));tools->addWidget(mode);
     tools->addWidget(text("时长上限","hint"));tools->addWidget(duration);
     tools->addWidget(clock);tools->addStretch();
+    busToggle->setCheckable(true);
+    busToggle->setToolTip("Reset、Suspend、Resume 与高速接收盲区   Ctrl+B");
+    busToggle->setShortcut(QKeySequence("Ctrl+B"));tools->addWidget(busToggle);
     isoToggle->setCheckable(true);isoToggle->setToolTip("切换数据包与等时流分析   Ctrl+I");
     isoToggle->setShortcut(QKeySequence("Ctrl+I"));tools->addWidget(isoToggle);
     tools->addWidget(folder);tools->addWidget(open);tools->addWidget(save);
@@ -195,6 +204,7 @@ void Scope::layoutUi(){
         presets->setCurrentIndex(preset<0?presets->count()-1:preset);
         try{
             auto policy=CapturePolicy::fromJson(hardware->text());
+            policy.setFullSpeed(speed->currentIndex()==1);
             QStringList effects;
             if(policy.triggers())effects<<"触发";
             if(policy.buffered())effects<<"预触发窗口";
@@ -207,6 +217,7 @@ void Scope::layoutUi(){
             effect->setToolTip({});
         }catch(const Failure &e){effect->setToolTip(e.text);effect->setText("策略无效");effect->setStyleSheet("color:#be3041");}
     };
+    connect(speed,QOverload<int>::of(&QComboBox::currentIndexChanged),this,preview);
     connect(hardware,&QLineEdit::textChanged,this,preview);preview();
     connect(mode,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=](int i){
         bankRow->setVisible(i==1);
@@ -288,16 +299,24 @@ void Scope::layoutUi(){
     statTable->setEditTriggers(QAbstractItemView::NoEditTriggers);statTable->setAlternatingRowColors(true);
     statTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     statTable->setToolTip("最近 256 行。长度分箱上界为 0、8、64、192、512 B。间隔分箱上界为 7499、7500、7501、15000、60000 ticks。最后一箱包含更大的值。");
+    body->addWidget(busView,1);busView->hide();
     auto switchView=[=]{
+        const bool bus=busToggle->isChecked();
+        busView->setVisible(bus);
+        if(bus)busView->display(stats);
         bool iso=isoToggle->isChecked(),periodic=statView->isChecked();
-        split->setVisible(!iso && !periodic);filterBar->setVisible(!iso && !periodic);
+        split->setVisible(!iso && !periodic && !bus);filterBar->setVisible(!iso && !periodic && !bus);
         streams->setVisible(iso);statTable->setVisible(periodic);
         isoToggle->setText(iso?"返回数据包":"等时分析");
         statView->setText(periodic?"返回数据包":"端点统计");
-        save->setVisible(!iso && !periodic);
+        save->setVisible(!iso && !periodic && !bus);
     };
-    connect(isoToggle,&QPushButton::toggled,this,[=](bool on){if(on)statView->setChecked(false);switchView();});
-    connect(statView,&QPushButton::toggled,this,[=](bool on){if(on)isoToggle->setChecked(false);switchView();});
+    connect(isoToggle,&QPushButton::toggled,this,[=](bool on){if(on){busToggle->setChecked(false);statView->setChecked(false);}switchView();});
+    connect(statView,&QPushButton::toggled,this,[=](bool on){if(on){busToggle->setChecked(false);isoToggle->setChecked(false);}switchView();});
+    connect(busToggle,&QPushButton::toggled,this,[=](bool on){
+        if(on){isoToggle->setChecked(false);statView->setChecked(false);}
+        switchView();showStats();
+    });
     streams->locate=[this](u64 seq){reveal(seq);};
     streams->replay=[this](const QVector<iso::Format> &preset){
         if(!busy && success)launch({current},preset);
@@ -314,12 +333,12 @@ void Scope::layoutUi(){
 void Scope::bindAgent(){
     ScopeControls c;
     c.start=go;c.stop=stop;c.open=open;c.reset=reset;c.previous=prev;c.next=next;
-    c.mode=mode;c.presets=presets;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
+    c.speed=speed;c.mode=mode;c.presets=presets;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
     c.filter=expr;c.hardware=hardware;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
     c.packets=table;c.details=details;c.bytes=dump;c.matchLabel=matches;
     c.toggle=agentToggle;c.banner=actionText;c.report=report;
     c.streams=isoToggle;c.stream=streams->choose;c.warnings=streams->warnings;
-    c.editor=edit;c.event=editor->eventBox;c.applyEvent=editor->apply;c.stats=statView;
+    c.editor=edit;c.event=editor->eventBox;c.applyEvent=editor->apply;c.stats=statView;c.bus=busToggle;
     c.trigger=jumpTrigger;c.events=streams->table;c.locate=streams->jump;c.metric=streams->metric;
     c.session=[this]{return sessionStatus();};
     c.load=[this](const QString &file){load(file);};
@@ -334,6 +353,7 @@ QJsonObject Scope::sessionStatus() const {
         {"file",current},{"page",currentPage+1},{"pages",pageCount},{"filterPending",filterTimer.isActive()},
         {"live",busy && session && session->job.ms>0},{"receiving",busy && session && session->receiving.load()},
         {"last",stats.last},{"matches",model.rowCount()},{"packets",double(stats.packets)},
+        {"busEvents",double(stats.busTotal)},{"blindTicks",double(stats.blindTicks)},
         {"filtered",double(stats.filtered)},{"lost",double(stats.lost)},{"errors",double(stats.errors)},
         {"sliced",double(stats.sliced)},{"packedNak",double(stats.packedNak)},{"omitted",double(stats.omitted)},
         {"gaps",double(stats.gaps)},{"message",info->text()}
@@ -346,6 +366,7 @@ QJsonObject Scope::sessionStatus() const {
     }
     j["statRows"]=double(stats.statsRows);j["statsPackets"]=double(stats.statsPackets);
     j["watchCause"]=int(stats.watchCause);
+    if(stats.speedMask)j["packetSpeed"]=stats.speedMask==2?"fs":stats.speedMask==4?"hs":"mixed/unknown";
     j["triggerRule"]=stats.triggerRule;
     j["triggerSeq"]=QString::number(stats.triggerSeq);
     streams->status(j);
@@ -413,7 +434,7 @@ void Scope::setState(){
     const bool ready=!busy && !edit->isChecked();
     edit->setEnabled(!busy);editor->setEnabled(!busy);
     open->setEnabled(ready);folder->setEnabled(!busy);
-    mode->setEnabled(ready);duration->setEnabled(!busy);stop->setEnabled(busy);
+    mode->setEnabled(ready);speed->setEnabled(ready);duration->setEnabled(!busy);stop->setEnabled(busy);
     presets->setEnabled(ready);hardware->setEnabled(ready);
     statView->setVisible(!busy && success && stats.statsRows);
     if(busy)go->setEnabled(false);else refreshDevice();
@@ -435,14 +456,12 @@ void Scope::start(){
     if(busy)return;
     if(!QDir().mkpath(dir)){message("无法创建归档目录，请重新选择保存位置",true);return;}
     int i=mode->currentIndex();
-    auto name=QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+(i?"-filter.uba":"-raw.uba");
+    auto name=QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+"-"+speed->currentData().toString()+(i?"-filter.uba":"-raw.uba");
     Job j{QDir(dir).filePath(name),duration->value()*1000};
-    if(i==1){
-        try{
-            j.policy=CapturePolicy::fromJson(hardware->text());
-        }
-        catch(const Failure &e){message(e.text,true);return;}
-    }
+    try{
+        if(i==1)j.policy=CapturePolicy::fromJson(hardware->text());
+        j.policy.setFullSpeed(speed->currentIndex()==1);
+    }catch(const Failure &e){message(e.text,true);return;}
     launch(j);
 }
 void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
@@ -486,7 +505,8 @@ void Scope::tick(){
     if(success){
         pageCount=session->pages();
         if(stats.statsRows)showSnapshots();
-        state->setText(live?"已保存":"离线回放");
+        const QString rate=stats.speedMask==2?"   FS 12 Mb/s":stats.speedMask==4?"   HS 480 Mb/s":"";
+        state->setText((live?QString("已保存"):QString("离线回放"))+rate);
         message(QString("%1   ·   %2 MHz   ·   %3 MiB   ·   %4 个缺口   ·   %5")
               .arg(stats.sliced || stats.packedNak?QString("截短 %1 · 压缩 NAK %2").arg(stats.sliced).arg(stats.packedNak):
                    stats.version==2?"UBA2":"RAW").arg(stats.hz/1e6).arg(stats.bytes/1048576.,0,'f',2)
@@ -513,7 +533,7 @@ void Scope::tick(){
 }
 void Scope::reveal(u64 seq){
     if(busy || !session || !success)return;
-    statView->setChecked(false);
+    statView->setChecked(false);busToggle->setChecked(false);
     int target=session->pageFor(seq);
     if(target!=currentPage)changePage(target-currentPage);
     if(target!=currentPage)return;
@@ -596,6 +616,10 @@ void Scope::showSnapshots(){
     if(!stats.packets)statView->setChecked(true);
 }
 void Scope::showStats(){
+    busToggle->setText(busToggle->isChecked() ? "返回数据包" :
+        stats.busTotal || stats.pendingBus.kind ? QString("总线事件 %1").arg(stats.busTotal+(stats.pendingBus.kind?1:0)) : "总线事件");
+    busToggle->setStyleSheet(stats.blindTicks?"color:#a85608":"");
+    if(busToggle->isChecked())busView->display(stats);
     total->setText(num(stats.total()));kept->setText(num(stats.packets));folded->setText(num(stats.filtered));
     kept->setToolTip(QString("已还原 NAK %1 对 · 截短 %2 个 DATA · 省略载荷 %3 B")
         .arg(num(stats.packedNak),num(stats.sliced),num(stats.omitted)));

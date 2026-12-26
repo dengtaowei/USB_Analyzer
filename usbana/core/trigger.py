@@ -1,12 +1,15 @@
 """Validate in-stream DATA rule markers and deferred event/summary records."""
-from ..model import Packet, Notice, HS, FilteredSpan
+from ..model import Packet, Notice, HS, FS, FilteredSpan
 from ..contract import METADATA
 from .usb import decode
+from .bus import BusTracker
 from ..watch import EVENTS
 
 
 class TriggerTracker:
-    def __init__(self, version, allowed=15, watch=True, response=None):
+    def __init__(self, version, allowed=15, watch=True, response=None, on_bus=None):
+        self.bus = BusTracker()
+        self.on_bus = on_bus
         self.version, self.allowed = version, allowed
         self.event = self.pending = None
         self.watch = watch
@@ -17,7 +20,7 @@ class TriggerTracker:
         self.response = response
 
     def _header(self, key):
-        if key not in ("STAT", "RECFG") and key in self.seen:
+        if key not in ("STAT", "RECFG", "BUS") and key in self.seen:
             raise ValueError("duplicate " + key + " summary")
         if ((key == "OMIT" and self.packets) or
                 (key == "WINDOW" and (self.packets or "OMIT" in self.seen or "STAT" in self.seen)) or
@@ -31,7 +34,7 @@ class TriggerTracker:
                 raise ValueError("packet in statistics-only capture")
             self.packets = True
         if self.pending:
-            if (not isinstance(record, Packet) or record.speed != HS or
+            if (not isinstance(record, Packet) or record.speed not in (HS, FS) or
                     (record.seq, record.ticks) != self.pending):
                 raise ValueError("missing FILTER trigger token")
             token = decode(record)
@@ -43,12 +46,24 @@ class TriggerTracker:
             if fields and fields[0] in METADATA:
                 key = fields[0]
                 extended = key=="STAT" and len(fields)==METADATA[key]+5
-                if (not extended and len(fields)-1!=METADATA[key]) or self.version!=2 or record.seq!=expected:
+                if (not extended and len(fields)-1!=METADATA[key]) or (self.version!=2 and key!="BUS") or record.seq!=expected:
                     raise ValueError("invalid FILTER metadata")
                 self._header(key)
                 nums = [int(n) for n in fields[1:]]
                 if any(not 0<=n<2**64 for n in nums) or any(not n or not all("0" <= c <= "9" for c in n) for n in fields[1:]):
                     raise ValueError("invalid metadata number")
+                if key == "BUS":
+                    row = self.bus.feed(record.ticks, nums)
+                    if row:
+                        if self.on_bus:
+                            self.on_bus(row)
+                        counts = self.metadata.setdefault("bus_events", {})
+                        name = row["event"]
+                        counts[name] = counts.get(name, 0) + 1
+                        self.metadata["last_bus_event"] = row
+                        if name == "hs_blind":
+                            self.metadata["hs_blind_ticks"] = self.metadata.get("hs_blind_ticks", 0) + row["ticks"]
+                    return True
                 if self.response:
                     self.response.metadata(key, nums)
                 if key in ("WATCH","NOTE"):
@@ -108,6 +123,7 @@ class TriggerTracker:
             self.event = dict(rule=int(text[5]), seq=record.seq, ticks=record.ticks)
 
     def finish(self):
+        self.bus.finish()
         if self.pending:
             raise ValueError("missing FILTER trigger token")
         if self.response:

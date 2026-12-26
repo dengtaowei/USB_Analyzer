@@ -14,7 +14,7 @@ module tb_watch_commit;
  always #5 clk=~clk;
  always @(posedge clk) ticks<=active?ticks+1:0;
  watch_commit arbiter(.ready(resetn),.running(active),.locked(summary[448]),.epoch(generation),.*);
- watch_engine dut(.*);
+ watch_engine dut(.bus_hit(3'd0),.bus_hint(3'd0),.asleep(1'b0),.fs(1'b0),.*);
  task automatic request(input [31:0] id,input bit edit);
    lo[799:768]=id; hi[799:768]=id;
    hi[1440-768+UBA_EDIT_BIT]=edit;

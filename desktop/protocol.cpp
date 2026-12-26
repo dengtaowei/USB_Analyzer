@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "uba_contract.h"
 #include "metadata.h"
 #include <QtEndian>
 #include <QSaveFile>
@@ -94,7 +95,13 @@ static void decode(Packet &p,bool ext) {
         if ((crc^0xffff)!=r16(b+n-2)) p.check=BadCrc16;
     } else if (n!=1) p.check=BadLength;
 }
+static bool tokenDelay(int speed,u64 delta){
+    if(speed==1)return delta>=UBA_FS_TOK_MIN && delta<=UBA_FS_TOK_MAX;
+    return speed==2 && delta>=UBA_HS_TOK_MIN && delta<=UBA_HS_TOK_MAX;
+}
 void Decoder::packet(Packet &p) {
+    require(!s.linkSpeed || s.linkSpeed==unsigned(p.speed),"包速率与采集声明不一致");
+    s.speedMask|=1u<<p.speed;
     require(p.seq>=next && p.tick>=s.lastTick && p.seq<UINT64_MAX,"包序号或时间戳回退");
     if (p.seq>next && !unknownGap) ++s.gaps;
     bool adjacent=prev.seq && prev.seq+1==p.seq && prev.speed==p.speed;
@@ -102,7 +109,7 @@ void Decoder::packet(Packet &p) {
     const double us=double(p.delta)*1e6/s.hz;
     decode(p,adjacent && prev.pid==Ext && !prev.bad() && us<=2);
     if(expectTrigger){
-        require(p.seq==s.triggerSeq && p.tick==s.triggerTick && !p.bad() && p.speed==2 &&
+        require(p.seq==s.triggerSeq && p.tick==s.triggerTick && !p.bad() && (p.speed==2 || p.speed==1) &&
                 (p.pid==In || p.pid==Out || p.pid==Setup),"触发标记与令牌不一致");
         p.triggerRule=s.triggerRule;
         expectTrigger=false;
@@ -116,9 +123,11 @@ void Decoder::packet(Packet &p) {
                   (direct && prev.pid==Ping && (p.pid==Ack || p.pid==Nak || p.pid==Stall)) ||
                   (prev.data() && p.handshake() && (prev.token==Out || p.pid==Ack));
         if (us<=bound && (data || hand)) {
-            const u64 offset=direct?0:u64(prev.wireSize());
-            p.inferred=prev.inferred || p.speed!=2 || s.hz!=60000000 ||
-                       p.delta<offset+(direct?8:4) || p.delta>offset+64;
+            // Without an EOP timestamp the FS DATA stuffing time is unknown.
+            const u64 bytes=u64(prev.wireSize());
+            const bool timed=direct ? tokenDelay(p.speed,p.delta) :
+                (p.speed==2 && p.delta>=bytes+4 && p.delta<=bytes+UBA_HS_TOK_MAX);
+            p.inferred=prev.inferred || s.hz!=60000000 || !timed;
             p.token=prev.token;p.tokenSeq=prev.tokenSeq;p.addr=prev.addr;p.ep=prev.ep;
         }
     }
@@ -163,12 +172,13 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary>
     require(!s.last && buf.size()>=64 && buf.size()<=65536,"块长度或结束标志错误");
     const char *b=buf.constData();
     int ver=r16(b+4);
+    const u32 flagsWord=r32(b+56),rate=flagsWord>>UBA_BLOCK_SPEED_SHIFT;
     require(((ver==1 && buf.startsWith("UBA1")) || (ver==2 && buf.startsWith("UBA2"))) &&
-            r16(b+6)==64 && r32(b+32)==u32(buf.size()-64) && r32(b+56)<=1 &&
+            r16(b+6)==64 && r32(b+32)==u32(buf.size()-64) && rate<=2 && !(flagsWord & ~(1u|(3u<<UBA_BLOCK_SPEED_SHIFT))) &&
             r64(b+24)>0 && r64(b+24)<=1000000000,"不支持的 UBA 块头");
     require(crc32(buf)==r32(b+60),QString("块 %1 的 CRC32 校验失败").arg(s.blocks));
-    if(!s.blocks) { s.version=ver; s.hz=r64(b+24); s.run=r64(b+8); }
-    require(ver==s.version && s.run==r64(b+8) && s.hz==r64(b+24) && s.blocks==r64(b+16),
+    if(!s.blocks) { s.version=ver; s.hz=r64(b+24); s.run=r64(b+8); s.linkSpeed=rate; if(rate)s.speedMask=1u<<rate; }
+    require(rate==s.linkSpeed && ver==s.version && s.run==r64(b+8) && s.hz==r64(b+24) && s.blocks==r64(b+16),
             "运行号、时钟或块序号不一致");
     u64 first=0,last=0;u32 count=0;
     for(int off=64;off<buf.size();) {
@@ -188,14 +198,14 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary>
             require(ver==2 && s.hz==60000000 && !speed && !flags && (n==7 || n==35)
                     && seq<UINT64_MAX-1 && tick<(1ULL<<48),"非法硬件压缩记录");
             Packet t,r;
-            t.seq=seq;t.tick=tick;t.speed=2;t.raw=data.left(3);
+            t.seq=seq;t.tick=tick;t.speed=rate==1?1:2;t.raw=data.left(3);
             int dt=byte(data[4]),size=r16(data.constData()+5);
-            require(dt>=8 && dt<=64 && tick+dt<(1ULL<<48),"压缩记录时间错误");
+            require(tokenDelay(t.speed,dt) && tick+dt<(1ULL<<48),"压缩记录时间错误");
             if(markers && seq>next && !unknownGap)markers->append({out.size(),seq,tick,1});
             packet(t);
-            r.seq=seq+1;r.tick=tick+dt;r.speed=2;r.raw=data.mid(3,1);
+            r.seq=seq+1;r.tick=tick+dt;r.speed=t.speed;r.raw=data.mid(3,1);
             if(n==7){
-                require(!t.bad() && (t.pid==In || t.pid==Ping) && size==1 &&
+                require(!t.bad() && (t.pid==In || (t.speed==2 && t.pid==Ping)) && size==1 &&
                         byte(data[3])==0x5a,"非法 NAK 压缩记录");
                 s.packedNak++;
             }else{
@@ -216,13 +226,20 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary>
             out.append(std::move(p));
         } else {
             require(!speed && !flags,"无效事件标志");
-            const auto gaps=s.gaps;
+            const auto gaps=s.gaps,buses=s.busTotal;
             notice(kind,seq,tick,data);
-            if(markers)markers->append({out.size(),seq,tick,s.gaps!=gaps?1:kind,kind==5?data:QByteArray{}});
+            if(markers){
+                // Preserve clock loss and truncation. Only a missing prefix
+                // on a filtered span turns that span into a capture gap.
+                int reason=kind==3 && s.version==2 && s.gaps!=gaps?1:kind;
+                markers->append({out.size(),seq,tick,reason,kind==5?data:QByteArray{},
+                                 s.busTotal!=buses?s.intervals.last():BusInterval{}});
+            }
         }
         off+=padded;
     }
-    s.last=r32(b+56);
+    s.last=flagsWord&1;
+    require(!s.last || !s.pendingBus.kind,"总线事件缺少终点");
     require(!s.last || !expectTrigger,"触发标记之后缺少原始令牌");
     require(count==r32(b+36) && first==r64(b+40) && last==r64(b+48) && (count||s.last),"记录索引错误");
     s.blocks++;s.bytes+=buf.size();

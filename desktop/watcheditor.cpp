@@ -117,7 +117,7 @@ WatchEditor::WatchEditor(){
     auto line=row(tracking);
     line->addWidget(monitor);pipeDir->addItems({"in","out"});
     field(line,"地址",pipeAddr=spin(1,127));field(line,"端点",pipeEp=spin(1,15));field(line,"方向",pipeDir);
-    field(line,"周期微帧",stride=spin(0,1023,"非周期"));line->addStretch();
+    field(line,"周期 × 125 μs",stride=spin(0,1023,"非周期"));stride->setToolTip("FS 每帧为 8 个单位，1 ms 周期填 8");line->addStretch();
     tracking->addWidget(new QLabel("需启用统计周期。非周期适用于已确认的 Bulk / 中断端点。周期模式按相邻 DATA 间隔估算缺期，1 微帧 = 125 μs。"));
     connect(stage,QOverload<int>::of(&QComboBox::activated),this,[this](int index){
         try{saveStep();selectStep(index);}catch(const uba::Failure &e){stage->setCurrentIndex(current);fail(e.text);}

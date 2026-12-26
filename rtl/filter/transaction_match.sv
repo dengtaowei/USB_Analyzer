@@ -1,8 +1,8 @@
-// Direct HS link. This stage owns an undecided token exclusively, so
+// Direct FS/HS link. This stage owns an undecided token exclusively, so
 // the SOF/LPM policy never consumes a second copy of the same descriptor.
 // Decisions correspond to the preceding SCAN, as in hs_idle_policy.
 module transaction_match(
-    input wire clk,resetn,
+    input wire fs,clk,resetn,
     input wire [511:0] rules,
     input wire [3:0] payload_hits,
     output reg [2:0] trigger_id,
@@ -31,7 +31,7 @@ module transaction_match(
     wire [7:0] pid=current[7:0];
     wire in_tok=pid==8'h69;
     wire addr_ok=device==0 || device==current[14:8];
-    wire poll=addr_ok && ((poll_enable[0] && in_tok) || (poll_enable[1] && pid==8'hb4));
+    wire poll=addr_ok && ((poll_enable[0] && in_tok) || (!fs && poll_enable[1] && pid==8'hb4));
     wire candidate,rule_slice;
     wire [2:0] rule_trigger;
     reg after_split,pending,allow_nak,allow_data;
@@ -47,7 +47,10 @@ module transaction_match(
     wire valid_data=allow_data && data_pid && crc_ok && size>=3 && size<=1027;
     wire data_ok=valid_data && rule_slice;
     wire nak_ok=allow_nak && pid==8'h5a && size==1;
-    wire timely=!protect && delta>=8 && delta<=64;
+    import uba_contract::*;
+    // Never truncate an out-of-range delay into the 8-bit pair field.
+    wire timely=!protect && (fs ? (delta>=UBA_FS_TOK_MIN && delta<=UBA_FS_TOK_MAX)
+                                : (delta>=UBA_HS_TOK_MIN && delta<=UBA_HS_TOK_MAX));
     wire hit=timely && (data_ok || nak_ok);
     assign bypass=pending || start;
     assign break_idle=pending && consider && !hit;

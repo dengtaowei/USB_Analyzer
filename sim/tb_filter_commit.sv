@@ -12,7 +12,7 @@ module tb_filter_commit;
     stream_encoder #(.FLUSH_BITS(14)) source(.rules(512'd0),.clk(clk),.resetn(resetn),
         .run(run),.test_mode(1'b0),.listen(1'b1),.dir(dir),.nxt(nxt),.din(din),
         .full(slot_full),.push(valid),.word(enc),.active(active),.dropped(dropped),.observed(seen));
-    filter_commit gate(.payload_hits(4'd0),.cfg(523'd3),.crc_ok(1'b0),.payload_end(112'd0),
+    filter_commit gate(.fs(1'b0),.payload_hits(4'd0),.cfg(523'd3),.crc_ok(1'b0),.payload_end(112'd0),
         .clk(clk),.resetn(resetn),.active(active),.in_push(valid),
         .in_word(enc),.in_full(slot_full),.full(full),.push(push),.word(word),
         .busy(busy),.filtered(folded),.oversize(over));

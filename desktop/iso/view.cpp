@@ -16,6 +16,9 @@ static QString label(const QString &code){
         {"AUDIO_WINDOW","采样率窗口"},{"FEEDBACK","时钟反馈"},{"PCM_SIZE","采样数偏离"},{"PCM_ALIGNMENT","采样不对齐"},
         {"PCM_ZERO","全零采样"},{"NO_TOKEN","未见调度"},{"NO_RESPONSE","未见响应"},{"NO_OUT_DATA","未见 OUT 数据"},
         {"CADENCE","服务间隔偏离"},{"RESYNC","重新同步"},{"CAPTURE_GAP","采集不连续"},{"FILTERED","硬件已汇总"},
+        {"SUSPEND_RESUME","挂起与恢复"},{"SUSPEND","挂起"},{"RESUME","恢复"},
+        {"HS_BLIND","高速接收盲区"},{"RESET_CANDIDATE","复位候选"},{"SOF_GAP","SOF 间断"},
+        {"CLOCK_LOSS","时钟丢失"},{"TRUNCATED","记录截断"},
         {"CAPTURE_EDGE","采集边界"},{"RESET","总线复位"},{"PID_SEQUENCE","事务顺序异常"},{"INVALID_DATA","事务异常"},
         {"PACKET_ERROR","包校验异常"},{"SERVICE","服务开始"},{"NO_SOF","未观察到 SOF"}};
     return names.value(code,code);
@@ -257,8 +260,15 @@ void StreamView::updateRows(bool retain){
     QSignalBlocker lock(metric);
     const int selected=retain?metric->currentIndex():0;
     metric->clear();
+    QString continuity;
+    if(report){
+        const auto &t=report->timeline;
+        continuity=QString("SOF 间断 %1 次，%2 次与总线事件重叠。采集缺口 %3 次，时钟丢失 %4 次。")
+            .arg(t.breaks.size()).arg(t.correlated).arg(report->gaps).arg(report->clockLosses);
+        if(t.omitted || t.unmatchedIntervals)continuity+=" 仅显示保留的记录。";
+    }
     if(s){
-        stats->setHtml(describe(*report,*s));
+        stats->setHtml(describe(*report,*s)+"<p>"+continuity+"</p>");
         auto video=s->fmt.kind==Kind::Video;
         auto feedback=s->fmt.kind==Kind::Feedback;
         series->hz=report->hz;
@@ -288,7 +298,7 @@ void StreamView::updateRows(bool retain){
     }else{
         series->points.clear();
         headline->setText("等待已启用的等时端点");
-        stats->setPlainText("请从枚举前开始 RAW 采集，再启动视频或音频流。\n\n若只抓到传输中段，可在回放时用“指定端点”加载 JSON 配置。");
+        stats->setPlainText(continuity+"\n\n请从枚举前开始 RAW 采集，再启动视频或音频流。\n\n若只抓到传输中段，可在回放时用“指定端点”加载 JSON 配置。");
     }
     focusEvent();
 }

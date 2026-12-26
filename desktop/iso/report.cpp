@@ -73,6 +73,19 @@ QJsonObject Report::json() const {
     }
     QJsonObject root{{"tick_hz",double(hz)},{"streams",all},{"boundaries",double(interruptions)},
         {"filtered_spans",double(folds)},{"configuration_reads",double(configs)},{"omitted_streams",double(omittedStreams)}};
+    QJsonArray breaks;
+    for(const auto &g:timeline.breaks){
+        QJsonArray evidence;
+        for(int kind=1;kind<=4;++kind)if(g.has(kind))
+            evidence.append(QStringList{"","reset","suspend","resume","hs_blind"}.at(kind));
+        breaks.append(QJsonObject{{"start_tick",double(g.first)},{"end_tick",double(g.last)},
+            {"before_seq",double(g.previousSeq)},{"after_seq",double(g.seq)},
+            {"reason",g.reason()},{"overlap",evidence}});
+    }
+    root["timeline"]=QJsonObject{{"sof_breaks",breaks},{"correlated",timeline.correlated},
+        {"omitted_breaks",double(timeline.omitted)},{"omitted_intervals",double(timeline.unmatchedIntervals)},
+        {"capture_gaps",double(gaps)},{"clock_losses",double(clockLosses)},{"truncations",double(truncations)},
+        {"packet_errors",double(packetErrors)},{"resets",double(resets)}};
     if(sofTicks)root["sof_ppm"]=sofPpm();
     return root;
 }

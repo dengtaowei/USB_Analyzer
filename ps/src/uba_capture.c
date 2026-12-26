@@ -23,6 +23,9 @@ enum uba_op uba_decode_command(const uint8_t *b, size_t size, struct uba_request
     else if (!memcmp(b,"REC1",4)) out->profile=UBA_RAW;
     else if (!memcmp(b,"TST1",4)) out->profile=UBA_TEST;
     else return UBA_UNKNOWN;
+    // Start options are orthogonal to RAW/FILTER. EDIT cannot switch the PHY.
+    out->fs=out->ms>>UBA_START_FS_BIT;
+    out->ms&=~(1u<<UBA_START_FS_BIT);
     return UBA_START;
 }
 
@@ -112,8 +115,10 @@ static int validate_rules(const uint32_t *cfg, unsigned extended)
 
 int uba_validate_request(const struct uba_request *req)
 {
-    if (!req || !req->run || req->ms<100) return -EINVAL;
+    if (!req || !req->run || req->ms<100 || req->fs>1 || (req->fs && req->profile==UBA_TEST)) return -EINVAL;
     const uint32_t *cfg=req->bank;
+    // period_uf is always in 125 us units. FS periods use whole frames.
+    if (req->fs && req->extended && (cfg[20]>>31) && ((cfg[20]>>21)&7)) return -EINVAL;
     if (req->profile==UBA_FILTER)
         return req->ms>43200000u ? -EINVAL : validate_rules(cfg,req->extended);
     if ((req->profile!=UBA_RAW && req->profile!=UBA_TEST) || req->ms>3600000u)

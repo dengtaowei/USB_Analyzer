@@ -31,7 +31,7 @@ flowchart LR
 
 | 观测对象 | 硬件策略 | 保留边界与电脑端任务 |
 |---|---|---|
-| 正常 HS SOF | 每秒保留对齐锚点，汇总稳定段的计数、帧号、间隔极值和异常位置 | 跳帧、节拍异常和失锁保留。测抖动时保留全部 SOF 或逐微帧时间差 |
+| 正常 HS / FS SOF | 每秒保留对齐锚点，汇总稳定段的计数、帧号、间隔极值和异常位置 | 跳帧、节拍异常和失锁保留。测抖动时保留全部 SOF 或逐微帧时间差 |
 | EXT + LPM + NYET | 校验两个 Token，只汇总相同地址、属性、响应的完整重复三包组 | 首次及变化组、ACK、STALL、未知 SubPID、超时和独立 NYET 全保留。研究电源管理时关闭该项 |
 | IN + NAK、PING + NAK | 后续仅在已授权、已确认类型的非控制端点上折叠连续轮询，输出次数、持续时间和间隔分布 | 保留头几次、首个越限、恢复和周期样本。OUT + DATA + NAK 涉及重传，默认保留整组 |
 | 地址 0、SETUP、EP0、其他控制流 | 优先保留 Token、DATA、握手、重试和状态阶段 | PC 核对状态阶段成功后更新地址、配置和接口代次。端点映射过期时暂停依赖映射的缩减 |
@@ -67,7 +67,7 @@ flowchart LR
 2. EOP 提交长度、前三字节、时间、RXERROR 与秒边界标志。空闲汇总检查 Token CRC5。事务配对另外校验 DATA CRC16、采集前后缀和掩码结果，未匹配的 DATA 整包保留。
 3. 输入 `prefix[7:0]` 为 PID，`wire_len` 含 PID 与可见 CRC。输出 `count=0..3` 表示按顺序释放的包数，0 表示继续等待。动作 0、1、2、3 分别为完整保留、汇总 SOF、汇总三包组、紧凑事务对。控制字、超长和接收错误使 `protect` 有效。
 4. `enable[0]` 控制 SOF，`enable[1]` 控制 LPM，`idle` 预设同时启用两项。每秒清除学习状态并保留新的样本。等待后续包时，120 拍无新描述符即释放等待中的包。GAP 和终止字同样结清待决包。模式仅在两次录制之间切换。
-5. 60 MHz 下，SOF 先观察帧号递增锁相，按每帧 8 个微帧、模 2048 回绕和 7500 ± 32 tick 校验，失配保留并重学。LPM 要求非零地址、端点 0、两个合法 CRC5、已知 L1 属性子集及 NYET，两段相邻 SOP 差分别在 16–32、16–36 tick 内。超窗保留，首组与参数变化保留。只有紧随正确 EXT 的 0xc3 才作为扩展 Token 判读。
+5. 60 MHz 下，FS 要求帧号递增且间隔为 60000 ± 64 tick。HS SOF 先观察帧号递增锁相，按每帧 8 个微帧、模 2048 回绕和 7500 ± 32 tick 校验，失配保留并重学。LPM 要求非零地址、端点 0、两个合法 CRC5、已知 L1 属性子集及 NYET，两段相邻 SOP 差分别在 16–32、16–36 tick 内。超窗保留，首组与参数变化保留。只有紧随正确 EXT 的 0xc3 才作为扩展 Token 判读。
 
 ## 3. 记录守恒和归档兼容性
 
@@ -116,7 +116,7 @@ python -m unittest discover -s tests -p test_retention.py -v
 New-Item -ItemType Directory -Force build/policy | Out-Null
 python -m sim.retention build/run208.uba --mode idle --vectors build/policy/decisions.txt
 Push-Location build/policy
-xvlog.bat -sv ../../rtl/filter/hs_idle_policy.sv ../../sim/tb_idle_policy.sv
+xvlog.bat -sv ../../rtl/filter/uba_contract.sv ../../rtl/filter/hs_idle_policy.sv ../../sim/tb_idle_policy.sv
 xelab.bat tb_idle_policy -timescale 1ns/1ps -s policy
 xsim.bat policy -runall
 vivado.bat -mode batch -source ../../sim/idle_synth.tcl

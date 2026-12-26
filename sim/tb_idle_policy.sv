@@ -8,7 +8,7 @@ module tb_idle_policy;
     bit [1:0] enable, exp_count, exp_action;
     wire [1:0] count, action;
     integer f, rc, rows=0, packets=0, released=0, folded=0;
-    hs_idle_policy dut(.*);
+    hs_idle_policy dut(.fs(1'b0),.*);
     always #5 clk=!clk;
     initial begin
         f=$fopen("decisions.txt","r");

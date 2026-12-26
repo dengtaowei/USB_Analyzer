@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from usbana.io.blocks import blocks
+from usbana.pipeline import analyze
 from usbana.model import Capture, FS, HS, Notice, Packet
 
 EXE = Path(os.environ.get('USB_SCOPE_EXE', Path(__file__).resolve().parents[1] /
@@ -81,7 +82,7 @@ class Wire:
 
 @unittest.skipUnless(EXE.exists(), 'Build Qt USB Scope first')
 class IsoTest(unittest.TestCase):
-    def inspect(self, wire, *profiles, invalid=False):
+    def inspect(self, wire, *profiles, invalid=False, timeline=False):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             src, out = folder/'events.uba', folder/'report.json'
@@ -96,7 +97,66 @@ class IsoTest(unittest.TestCase):
             result = json.loads(out.read_text(encoding='utf-8'))
             self.assertEqual(p.returncode, int(invalid), result.get('error'))
             if not invalid:
+                if timeline:
+                    capture = Capture(100, CLOCK, wire.rows, version)
+                    self.assertEqual(result['iso']['timeline'], analyze(capture)['timeline'])
+                    return result['iso']
                 return result['iso']['streams']
+
+    def test_bus_timeline_matches_media_by_time_in_both_orders(self):
+        for early in (False, True):
+            w = Wire()
+            for slot in (1, 2, 1001, 1002):
+                w.slot = slot - 1
+                w.sof()
+                w.service(bytes(12))
+                w.service(bytes([2, 0x82 | (slot & 1), 1]), endpoint=130)
+            seq = 1 if early else len(w.rows) + 1
+            marks = [Notice(seq, b, 'mark', 'BUS %d %d %d %d' % (kind, a, b, flags))
+                     for kind, a, b, flags in (
+                        (2, 16000, 212000, 9), (2, 16000, 6200000, 8),
+                        (3, 6200000, 6200150, 9), (3, 6200000, 7400000, 8),
+                        (4, 211000, 7400250, 0))]
+            w.rows = marks + w.rows if early else w.rows + marks
+            report = self.inspect(w, profile(), profile('UVC', 130), timeline=True)
+            self.assertEqual(report['timeline']['correlated'], 1)
+            gap, = report['timeline']['sof_breaks']
+            self.assertEqual(gap['overlap'], ['suspend', 'resume', 'hs_blind'])
+            self.assertEqual((gap['before_seq'], gap['after_seq']), (6, 11))
+            for s in report['streams']:
+                self.assertEqual((s['missing_slots'], s['services']), (0, 4))
+                events = [e['code'] for e in s['events']]
+                self.assertEqual(events.count('SUSPEND_RESUME'), 1)
+                edge = s['events'][events.index('SUSPEND_RESUME')]
+                self.assertEqual((edge['seq'], edge['sof_seq'], edge['frame'], edge['micro']),
+                                 (11, 11, 124, -1))
+                self.assertNotIn('CAPTURE_GAP', events)
+                self.assertNotIn('FRAME_LONG', events)
+
+    def test_physical_candidates_and_explicit_boundaries(self):
+        for reason, label in ((None, 'SOF_GAP'), ('blind', 'HS_BLIND'),
+                              ('candidate', 'RESET_CANDIDATE'), ('gap', 'CAPTURE_GAP'),
+                              ('reset', 'RESET'), ('clock_loss', 'CLOCK_LOSS'),
+                              ('truncated', 'TRUNCATED'), ('filtered', 'FILTERED')):
+            w = Wire()
+            w.sof()
+            w.service(bytes(12))
+            w.slot = 1000
+            w.sof()
+            w.service(bytes(12))
+            if reason not in (None, 'blind', 'candidate'):
+                w.rows.insert(3, Notice(4, 10000, reason, 'boundary'))
+            if reason == 'candidate':
+                w.rows += [Notice(7, 220000, 'mark', 'BUS 1 10000 220000 25'),
+                           Notice(7, 700000, 'mark', 'BUS 1 10000 700000 24')]
+            if reason:
+                w.rows.append(Notice(7, 600000, 'mark', 'BUS 4 210000 600000 0'))
+            report = self.inspect(w, profile(), timeline=True)
+            codes = [e['code'] for e in report['streams'][0]['events']]
+            self.assertIn(label, codes)
+            self.assertEqual(report['timeline']['capture_gaps'], int(reason=='gap'))
+            self.assertEqual(report['timeline']['resets'], int(reason=='reset'))
+            self.assertEqual(len(report['timeline']['sof_breaks']), int(reason in (None, 'blind', 'candidate')))
 
     def test_sliced_lengths_without_fabricating_silence_or_mjpeg_damage(self):
         wire = Wire()

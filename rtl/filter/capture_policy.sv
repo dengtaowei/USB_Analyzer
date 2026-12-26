@@ -3,7 +3,7 @@
 // Only this module interprets the frozen FILTER bank and arbitrates policies.
 // The queue retains all bytes and owns commit, backpressure and accounting.
 module capture_policy(
-    input wire clk,resetn,
+    input wire fs,clk,resetn,
     input wire [522:0] cfg,
     input wire [3:0] payload_hits,
     output wire [2:0] trigger_id,
@@ -19,7 +19,7 @@ module capture_policy(
     assign count=used_pair ? pair_count : idle_count;
     assign action=used_pair ? (match_pair ? 2'd3 : 2'd0) : idle_action;
 
-    transaction_match matcher(.clk(clk),.resetn(resetn),
+    transaction_match matcher(.fs(fs),.clk(clk),.resetn(resetn),
         .rules(cfg[522:11]),.payload_hits(payload_hits),.trigger_id(trigger_id),
         .poll_enable(cfg[3:2]),.device(cfg[10:4]),
         .consider(consider),.fence(fence),.free_slot(free_slot),.protect(protect),
@@ -27,7 +27,7 @@ module capture_policy(
         .bypass(bypass),.break_idle(break_idle),.used(used_pair),
         .count(pair_count),.compact(match_pair));
 
-    hs_idle_policy idle(.clk(clk),.rst_n(resetn),.enable(cfg[1:0]),
+    hs_idle_policy idle(.fs(fs),.clk(clk),.rst_n(resetn),.enable(cfg[1:0]),
         .valid(consider && !bypass),.fence(fence || break_idle),.protect(protect),
         .tick(tick),.wire_len(size),.prefix(current),
         .count(idle_count),.action(idle_action));

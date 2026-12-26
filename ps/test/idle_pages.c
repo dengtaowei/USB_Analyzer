@@ -12,13 +12,14 @@ static int publish(void *arg, const uint8_t *block, size_t size)
     return fwrite(block,1,size,(FILE *)arg)==size ? 0 : -EIO;
 }
 
-int main(void)
+int main(int argc,char **argv)
 {
 #ifdef _WIN32
     _setmode(_fileno(stdout),_O_BINARY);
 #endif
     struct uba_pages s;
     if (uba_pages_init(&s,42,UBA_FORMAT_FILTER,publish,stdout)) return 1;
+    s.speed=(argc==2 && argv[1][0]=='f')?1:2;
     for (;;) {
         uint64_t page[UBA_PAGE_BYTES/8];
         for (unsigned i=0;i<UBA_PAGE_BYTES/8;i++) {

@@ -1,5 +1,6 @@
 /* Per-capture endpoint accounting. No DMA access, window storage or encoding. */
 #include "uba_stats.h"
+#include "uba_contract.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,17 +14,17 @@ struct uba_stats {
     uint16_t keys[4097];
     unsigned nkeys,key,epoch;
     uint64_t token_tick;
-    unsigned monitor,period_uf,have_data,split,ext;
+    unsigned fs,stuff_slack,monitor,period_uf,have_data,split,ext;
     unsigned waiting,acked,one;
     uint64_t retries,toggles,missed,last_packet;
 };
 
 
-struct uba_stats *uba_stats_new(uint32_t opts)
+struct uba_stats *uba_stats_new(uint32_t opts,unsigned fs)
 {
     struct uba_stats *w=calloc(1,sizeof(*w));
     if(w) {
-        w->key=4096;
+        w->key=4096;w->fs=fs;
         w->monitor=(opts>>31)?((opts>>9)&4095):4097;
         w->period_uf=(opts>>21)&1023;
     }
@@ -46,7 +47,7 @@ static void monitor_data(struct uba_stats *w,const struct pipe_state *c,unsigned
 {
     if(w->period_uf) {
         if(c->last && c->epoch==w->epoch) {
-            uint64_t stride=7500ULL*w->period_uf;
+            uint64_t stride=(uint64_t)UBA_HS_SOF*w->period_uf;
             uint64_t slots=(tick-c->last+stride/2)/stride;
             if(slots>1) w->missed+=slots-1;
         }
@@ -75,12 +76,14 @@ static void packet(struct uba_stats *w,unsigned pid,const uint8_t *p,unsigned n,
     w->last_packet=tick;
     if(w->ext && pid==0xc3 && n==3) data=0;
     w->ext=pid==0xf0;
+    unsigned lo=w->have_data?(w->fs?UBA_FS_ACK_MIN:4):(w->fs?UBA_FS_TOK_MIN:UBA_HS_TOK_MIN);
+    unsigned hi=w->fs?(w->have_data?UBA_FS_ACK_MAX+w->stuff_slack:UBA_FS_TOK_MAX):UBA_HS_TOK_MAX;
     if(token && p && n==3 && !error && !w->split && token_ok(p)) {
         w->have_data=0;
         if(pid==0x2d) w->acked=w->waiting=0;
         unsigned ep=p[1]|((p[2]&7)<<8);
         w->key=ep+(pid==0x69?2048:0); w->token_tick=tick;
-    } else if(tick-w->token_tick>64 || tick-w->token_tick<(w->have_data?4u:8u) ||
+    } else if(tick<w->token_tick || tick-w->token_tick>hi || tick-w->token_tick<lo ||
               (!data && pid!=0xd2 && pid!=0x5a && pid!=0x1e && pid!=0x96)) w->key=4096;
     w->split=pid==0x78;
     struct pipe_state *c=w->pipes+w->key;
@@ -97,7 +100,10 @@ static void packet(struct uba_stats *w,unsigned pid,const uint8_t *p,unsigned n,
         }
         c->sample.lengths[bin(n-3,sizes)]++;
         c->sample.data++;c->sample.bytes+=n-3;c->last=tick;c->epoch=w->epoch;
-        w->token_tick=tick+n;w->have_data=1;
+        // No EOP timestamp survives compact DATA. Bound FS stuffing
+        // conservatively (one bit per six data bits) for ACK attribution.
+        w->token_tick=tick+n*(w->fs?40u:1u);w->have_data=1;
+        w->stuff_slack=((8*n+5)/6)*5;
     } else if(!token) {
         if(w->key==w->monitor) {
             if((pid==0xd2 || pid==0x96) && w->have_data && w->waiting) {
@@ -128,7 +134,7 @@ void uba_stats_accept(struct uba_stats *w,enum record_kind k,const uint8_t *p,un
         // A pure SOF run ends the current transaction but preserves pipe history.
         // A mixed span, a real gap or a suspend-sized silence breaks continuity.
         if(!sof || lpm || tick-w->last_packet>=180000 ||
-           end-tick>=(sof?sof-1:0)*7500ULL+180000) invalidate(w);
+           end-tick>=(uint64_t)(sof?sof-1:0)*(w->fs?UBA_FS_SOF:UBA_HS_SOF)+180000) invalidate(w);
         w->key=4096;
         w->have_data=w->split=w->ext=0;
         w->last_packet=end;

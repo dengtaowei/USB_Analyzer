@@ -1,5 +1,6 @@
 /* HP0 page to archive conversion. No MMIO, Linux or USB transport. */
 #include "uba_pages.h"
+#include "uba_contract.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,7 +31,7 @@ static int seal(struct uba_pages *s, unsigned last)
     put(b+8,s->run,8); put(b+16,s->block++,8); put(b+24,60000000,8);
     put(b+32,s->used-64,4); put(b+36,s->records,4);
     put(b+40,s->records?s->first:0,8); put(b+48,s->records?s->last:0,8);
-    put(b+56,last,4);
+    put(b+56,last | (s->speed<<UBA_BLOCK_SPEED_SHIFT),4);
     uint32_t crc=~0u;
     for (unsigned i=0;i<s->used;i++) {
         if (i==60) i=64;
@@ -56,7 +57,9 @@ int uba_emit(struct uba_pages *s,enum record_kind kind,unsigned flags,uint64_t c
     if (!s->records) s->first=s->output_seq;
     s->last=s->output_seq;
     put(p,tick,8); put(p+8,s->output_seq,8);
-    put(p+16,kind,1); put(p+17,kind==PACKET?2:0,1);
+    put(p+16,kind,1);
+    // A pair inherits the session speed, even when no normal packets survive.
+    put(p+17,kind==PACKET?(s->speed?s->speed:2):0,1);
     put(p+18,flags,2); put(p+20,len,2); put(p+22,0,2);
     memcpy(p+24,data,len);
     memset(p+24+len,0,size-24-len);
@@ -127,9 +130,10 @@ int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
             s->len+=7;
             if (type==0xd4) {
                 unsigned tok=w&255, resp=(w>>24)&255, dt=(w>>32)&255, n=(w>>40)&65535;
-                if (dt<8 || dt>64 || s->tick+dt>0xffffffffffffULL) return -EBADMSG;
+                if (dt<(s->speed==1?UBA_FS_TOK_MIN:UBA_HS_TOK_MIN) ||
+                    dt>(s->speed==1?UBA_FS_TOK_MAX:UBA_HS_TOK_MAX) || s->tick+dt>0xffffffffffffULL) return -EBADMSG;
                 if (resp==0x5a) {
-                    if (n!=1 || (tok!=0x69 && tok!=0xb4)) return -EBADMSG;
+                    if (n!=1 || (tok!=0x69 && (s->speed==1 || tok!=0xb4))) return -EBADMSG;
                 } else if ((tok!=0x69 && tok!=0xe1) || !(w&0x7f00) || !(w&0x78000) ||
                            n<67 || n>1027 ||
                            (resp!=0xc3 && resp!=0x4b && resp!=0x87 && resp!=0x0f))

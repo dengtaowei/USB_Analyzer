@@ -1,13 +1,14 @@
 // Passive tap before retention. A descriptor is valid for one clock.
 // Context expires at the next transaction, a discontinuity or a timeout.
-module watch_events #(parameter QUIET=180000, SE0=600000)(
- input wire clk,resetn,valid,sop,eop,rx_error,aborted,cmd,crc_ok,
+module watch_events(
+ input wire clk,resetn,fs,valid,sop,eop,rx_error,aborted,crc_ok,
+ input wire [2:0] bus_hit,bus_hint,
  input wire [7:0] data, input wire [47:0] ticks,
  input wire [63:0] observed, input wire discontinuity,restart,
  output reg [31:0] flags, output reg [47:0] stamp, output reg [63:0] seq,
  output reg [7:0] pid, output reg [10:0] length,
  output reg [2:0] direction, output reg [10:0] endpoint,
- output reg in_packet, output reg asleep
+ output reg in_packet
 );
  import uba_contract::*;
  function automatic [4:0] crc5(input [10:0] v);
@@ -26,13 +27,17 @@ module watch_events #(parameter QUIET=180000, SE0=600000)(
  reg [2:0] dir;
  reg split;
  reg [1:0] phase; // 1 awaiting response, 2 optional DATA handshake
- reg [31:0] idle_time,se0_time;
- reg [1:0] line_state;
- reg have_frame,have_activity;
+ reg have_frame;
  wire [47:0] delay_sop=start_tick-prev_tick;
  // Token timing is SOP-relative. A handshake follows the *end* of
  // DATA, which may itself occupy over a thousand ULPI beats.
- wire paired=phase!=0 && delay_sop>=(phase==2 ? 4 : 8) && delay_sop<=64;
+ // A FS octet occupies at least 40 ULPI ticks. DATA->ACK is
+ // EOP-relative; a token response is measured from the PID instead.
+ wire tok_ok=fs ? (delay_sop>=UBA_FS_TOK_MIN && delay_sop<=UBA_FS_TOK_MAX) :
+                  (delay_sop>=UBA_HS_TOK_MIN && delay_sop<=UBA_HS_TOK_MAX);
+ wire ack_ok=fs ? (delay_sop>=UBA_FS_ACK_MIN && delay_sop<=UBA_FS_ACK_MAX) :
+                  (delay_sop>=4 && delay_sop<=UBA_HS_TOK_MAX);
+ wire paired=phase==1 ? tok_ok : phase==2 && ack_ok;
  wire token_pid=id==8'h69 || id==8'he1 || id==8'h2d || id==8'hb4;
  wire sof=id==8'ha5;
  wire handshake=id==8'hd2 || id==8'h5a || id==8'h1e || id==8'h96;
@@ -43,44 +48,41 @@ module watch_events #(parameter QUIET=180000, SE0=600000)(
  wire bad_token=(token_pid || sof) && bytes==3 && crc5(token[10:0])!=token[15:11];
  // EXT is followed by a token-format LPM extension with DATA0 PID.
  reg extension;
- wire lpm=extension && id==8'hc3 && bytes==3 && delay_sop<=64;
+ wire lpm=extension && id==8'hc3 && bytes==3 && tok_ok;
  wire bad_data=payload && !lpm && bytes>=3 && !crc_ok;
  wire malformed=!good_pid || wrong_length || bad_token || bad_data || rx_error;
  wire [47:0] spacing=start_tick-frame_tick;
  wire [10:0] advance=token[10:0]-frame;
- wire expire=phase==1 && ticks-prev_tick>64;
+ wire bad_frame=fs ? (spacing<UBA_FS_SOF-64 || spacing>UBA_FS_SOF+64 || advance!=1) :
+                     (spacing<UBA_HS_SOF-32 || spacing>UBA_HS_SOF+32 || advance>1);
+ wire expire=phase==1 && ticks-prev_tick>(fs ? UBA_FS_TOK_MAX : UBA_HS_TOK_MAX);
  always @(posedge clk) begin
    flags<=0; direction<=0; endpoint<=0; length<=0; pid<=0;
    stamp<=ticks; seq<=observed;
    if(!resetn || discontinuity || aborted || restart) begin
-     phase<=0; split<=0; in_packet<=0; have_frame<=0; have_activity<=0;
-     idle_time<=0; se0_time<=0; line_state<=3; asleep<=0; extension<=0;
+     phase<=0; split<=0; in_packet<=0; have_frame<=0; extension<=0;
      // An epoch is committed on an idle edge. SOP on the next edge
      // belongs to the new program, without any old transaction context.
      if(restart && resetn && !discontinuity && !aborted && sop) begin
-       id<=data; bytes<=1; start_tick<=ticks; token<=0; in_packet<=1; have_activity<=1;
+       id<=data; bytes<=1; start_tick<=ticks; token<=0; in_packet<=1;
      end
    end else begin
-     if(cmd) line_state<=data[1:0];
+     flags[UBA_EV_RESET]<=bus_hit[0];
+     flags[UBA_EV_SUSPEND]<=bus_hit[1];
+     flags[UBA_EV_RESUME]<=bus_hit[2];
+     flags[UBA_EV_BUS_IDLE]<=bus_hint[0];
+     flags[UBA_EV_ACTIVITY]<=bus_hint[1];
+     flags[UBA_EV_SE0_LONG]<=bus_hint[2];
+     if(bus_hint[0] || bus_hint[2] || bus_hit[0] || bus_hit[1]) begin
+       phase<=0; have_frame<=0; split<=0; extension<=0;
+     end
      if(sop) begin
        id<=data; bytes<=1; start_tick<=ticks; in_packet<=1;
-       token<=0; idle_time<=0; se0_time<=0; asleep<=0; have_activity<=1;
-       if(asleep) flags[UBA_EV_ACTIVITY]<=1;
+       token<=0;
      end else if(valid && in_packet) begin
        if(bytes==1) token[7:0]<=data;
        if(bytes==2) token[15:8]<=data;
        if(!(&bytes)) bytes<=bytes+1'b1;
-     end
-     if(!in_packet && !sop) begin
-       if(!(&idle_time)) idle_time<=idle_time+1'b1;
-       if(have_activity && idle_time==QUIET-1) begin
-         flags[UBA_EV_BUS_IDLE]<=1; asleep<=1; phase<=0; have_frame<=0; split<=0; extension<=0;
-       end
-       if(line_state!=0) se0_time<=0;
-       else if(!(&se0_time)) begin
-         se0_time<=se0_time+1'b1;
-         if(se0_time==SE0-1) flags[UBA_EV_SE0_LONG]<=1;
-       end
      end
      if(!in_packet && expire) begin
        flags[UBA_EV_RESPONSE_TIMEOUT]<=1; direction<=dir; endpoint<=addr; phase<=0;
@@ -98,7 +100,7 @@ module watch_events #(parameter QUIET=180000, SE0=600000)(
          flags[UBA_EV_DATA]<=payload && !lpm; flags[UBA_EV_TOKEN]<=token_pid && !split;
          flags[UBA_EV_SOF]<=sof;
          if(sof) begin
-           flags[UBA_EV_SOF_ERROR]<=have_frame && (spacing<7468 || spacing>7532 || advance>1);
+           flags[UBA_EV_SOF_ERROR]<=have_frame && bad_frame;
            frame_tick<=start_tick; frame<=token[10:0]; have_frame<=1;
          end
          if(token_pid && !split) begin

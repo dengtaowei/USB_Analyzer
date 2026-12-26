@@ -19,7 +19,7 @@ struct uba_tx {
     uint64_t next;
     uint64_t hz;
     bool finished;
-    unsigned version;
+    unsigned version,speed;
 };
 
 /* Zero-initialize once per run. Caller owns block storage until pump returns 1.

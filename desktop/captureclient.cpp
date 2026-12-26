@@ -23,6 +23,7 @@ CaptureClient::CaptureClient(std::unique_ptr<Stream> stream,const CapturePolicy 
     require(bool(link),"缺少上传通道");
     link->send(command("CAP2"));
     auto caps=reply(*link,"CAP2");
+    require(!policy.fullSpeed() || (caps&UBA_CAP_FS),"板端不支持 FS，请更新 PL 位流和 PS 镜像");
     require(caps&UBA_CAP_STOP,"当前 PS 固件不支持手动停止，请升级 SD 卡镜像");
     require(!policy.extended() || (caps&UBA_CAP_WATCH),"请更新支持事件程序的 PL 和 PS 固件");
     require(policy.mode()!=Mode::Filter || (caps&UBA_CAP_FILTER),"板端未支持 FILTER，请更新 PL 位流和 PS 上传服务");
@@ -33,7 +34,8 @@ const char *CaptureClient::blockTag() const{
 void CaptureClient::start(u32 ms,u64 id){
     require(!run && id && ms>=100 && ms<=u32(policy.maxMs()),"采集时长或运行号无效");
     const char *tag=policy.mode()==Mode::Raw?"REC1":"FILT";
-    link->send(command(tag,ms,id)+policy.registers());
+    const u32 options=policy.fullSpeed() ? (1u<<UBA_START_FS_BIT) : 0;
+    link->send(command(tag,ms|options,id)+policy.registers());
     run=id;active=true;
 }
 void CaptureClient::stop(){
@@ -53,6 +55,7 @@ QByteArray CaptureClient::receive(){
 void CaptureClient::validate(const Stats &stats){
     require(stats.run==run && stats.version==(policy.mode()==Mode::Raw?1:2) &&
             stats.hz==60000000,"实板归档版本或时钟不匹配");
+    require(policy.fullSpeed() ? (stats.linkSpeed==1 && stats.speedMask==2u) : (!stats.speedMask || stats.speedMask==4u),"归档包速率与监听速率不一致");
     if(stats.last)active=false;
     validateMetadata(stats,policy);
     require(!stats.triggerRule || (stats.watchCause?policy.hasWatch():policy.allowsTrigger(stats.triggerRule)),"板端返回未请求的触发标记");

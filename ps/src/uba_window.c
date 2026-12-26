@@ -141,11 +141,22 @@ int uba_window_open(struct uba_pages *s,const struct uba_request *req,unsigned c
     if(req->bank[19]) {
         w->next=w->period=60000ULL*req->bank[19];
         w->only=!!(req->bank[20]&256);
-        w->stats=uba_stats_new(req->bank[20]);
+        w->stats=uba_stats_new(req->bank[20],s->speed==1);
         if(!w->stats) {uba_window_close(s);return -ENOMEM;}
     }
     s->keep=accept_record;
     return 0;
+}
+/* Sideband times are independent of page delivery order. Never advance
+ * the packet cursor, fire the retention window or index a fake packet. */
+int uba_bus_event(struct uba_pages *s,const uint32_t words[4])
+{
+    uint64_t first=words[0]|((uint64_t)(words[1]&65535)<<32);
+    uint64_t last=(words[1]>>16)|((uint64_t)words[2]<<16);
+    unsigned kind=words[3]&255, flags=words[3]>>8;
+    if(kind<1 || kind>4 || flags>31 || first>last || (flags&3)==3 ||
+       (kind==4 && (flags&~2u)) || s->awaiting_token) return -EBADMSG;
+    return metadata(s,last,"BUS %u %"PRIu64" %"PRIu64" %u",kind,first,last,flags);
 }
 int uba_window_update(struct uba_pages *s,unsigned generation,uint64_t tick,unsigned err)
 {

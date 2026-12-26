@@ -71,6 +71,7 @@ module usb_analyzer(
 
 assign irq=1'b0;
  reg [4:0] control=1;
+ reg serial_fs=0;
  // Compensate the ULPI input clock tree, as in the Device implementation.
  wire hold_mmcm; wire pclk, ufb, ufb_b, uclk, ulock;
  MMCME2_BASE #(.CLKIN1_PERIOD(16.667),.CLKFBOUT_MULT_F(15.0),
@@ -87,12 +88,13 @@ assign irq=1'b0;
  always @(posedge pclk or negedge ulock)
   if(!ulock) release_q<=0; else release_q<={release_q[2:0],1'b1};
  wire [7:0] din,dout;
+ wire serial_request,serial_hold,serial_active;
  wire oe;
  wire [31:0] status,ident,count,activity;
  wire we;
  wire [13:0] index;
  wire [63:0] record;
- IOBUF data0(.IO(ULPI_D0),.I(dout[0]),.O(din[0]),.T(!oe));
+ IOBUF data0(.IO(ULPI_D0),.I(serial_hold ? 1'b0 : dout[0]),.O(din[0]),.T(!oe && !serial_hold));
  IOBUF data1(.IO(ULPI_D1),.I(dout[1]),.O(din[1]),.T(!oe));
  IOBUF data2(.IO(ULPI_D2),.I(dout[2]),.O(din[2]),.T(!oe));
  IOBUF data3(.IO(ULPI_D3),.I(dout[3]),.O(din[3]),.T(!oe));
@@ -100,14 +102,19 @@ assign irq=1'b0;
  IOBUF data5(.IO(ULPI_D5),.I(dout[5]),.O(din[5]),.T(!oe));
  IOBUF data6(.IO(ULPI_D6),.I(dout[6]),.O(din[6]),.T(!oe));
  IOBUF data7(.IO(ULPI_D7),.I(dout[7]),.O(din[7]),.T(!oe));
+ wire probe;
+ wire [1:0] sensed;
+`ifndef UBA_DMA
+ assign probe=0;
+`endif
  wire [191:0] diag;
  wire [191:0] d2;
  wire [127:0] sync2;
  wire [4:0] phy_control;
- cdc_snapshot #(.WIDTH(5)) phy_command(.src_clk(clk),.dst_clk(pclk),
-    .src(control),.dst(phy_control));
+ cdc_snapshot #(.WIDTH(6)) phy_command(.src_clk(clk),.dst_clk(pclk),
+    .src({serial_fs,control}),.dst({serial_request,phy_control}));
  monitor_diag rx(pclk,release_q[3],ULPI_DIR,ULPI_NXT,din,dout,ULPI_STP,oe,
-            phy_control,status,ident,activity,count,we,index,record,diag);
+            phy_control,serial_request,serial_hold,serial_active,status,ident,activity,count,we,index,record,diag,probe,sensed);
  cdc_snapshot #(.WIDTH(320)) phy_snapshot(.src_clk(pclk),.dst_clk(clk),
     .src({diag,status,ident,count,activity}),.dst({d2,sync2}));
  (* ram_style="block" *) reg [63:0] bufmem [0:16383];
@@ -119,7 +126,7 @@ assign irq=1'b0;
  always @(posedge clk) q<=bufmem[addr[16:3]];
  always @(posedge clk) begin
   if(!resetn) begin
-   state<=IDLE; wr<=0; remain<=0; control<=1;
+   state<=IDLE; wr<=0; remain<=0; control<=1; serial_fs<=0;
 `ifdef UBA_DMA
    dma_ctrl<=0; consumer<=0; filter_cfg<=0; watch_cfg<=0; generation<=0;
 `endif
@@ -148,6 +155,10 @@ assign irq=1'b0;
         generation<=wd;
     else if(!wr && addr==32'h43d401c0) rd<=acknowledged;
     else if(!wr && addr==32'h43d401c8) rd<=applied;
+    else if(!wr && addr==32'h43d40244) rd<=wake_trace;
+    else if(!wr && addr==32'h43d40240) rd<={30'd0,bus_loss,bus_valid};
+    else if(!wr && addr[31:4]==28'h43d4025) rd<=bus_item[addr[3:2]*32+:32];
+    else if(wr && addr==32'h43d40240 && wd==1) resp<=0; // explicit FIFO pop
     else if(!wr && addr==32'h43d401c4) rd<=32'h45565432;
     else if(!wr && addr[31:6]==(32'h43d40200>>6)) rd<=watch_status[addr[5:2]*32+:32];
     else if(wr && addr==32'h43d40040 && wd<=5 &&
@@ -158,6 +169,7 @@ assign irq=1'b0;
     else if(wr && !dma_ctrl[0] && !dma_status[0] && addr[31:6]==(32'h43d400c0>>6))
         filter_cfg[11+addr[5:2]*32+:32]<=wd;
     else if(wr && addr==32'h43d40044 && (wd-consumer)<=(producer-consumer)) consumer<=wd;
+    else if(addr==32'h43d40018 && control==0 && !dma_ctrl[0] && !dma_status[0] && wr && wd<=1) serial_fs<=wd[0];
     else if(addr==32'h43d40004 && !dma_ctrl[0] && !dma_status[0] && wr && wd[31:5]==0 && (wd[1:0]!=3 || wd==11)) control<=wd[4:0];
 `else
     else if(addr==32'h43d40004 && wr && wd[31:5]==0 && (wd[1:0]!=3 || wd==11)) control<=wd[4:0];
@@ -175,7 +187,11 @@ assign irq=1'b0;
      3: rd<=sync2[95:64];
      4: rd<=sync2[63:32];
      5: rd<=sync2[31:0];
-     7: rd<=32'h30000002;
+     6: rd<={30'b0,d2[40],serial_fs};
+     7: rd<=32'h30000003;
+`ifdef UBA_DMA
+     14: rd<=32'h42555331; // BUS1
+`endif
      8: rd<=d2[31:0];
      9: rd<=d2[63:32];
      10: rd<=d2[95:64];

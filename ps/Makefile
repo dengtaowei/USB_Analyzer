@@ -4,13 +4,13 @@ WARN = -std=c11 -Wall -Wextra -Werror -pedantic -Iinclude
 OUT = ../build/ps
 .PHONY: all arm check
 all: $(OUT)/loopback
-$(OUT)/loopback: src/uba_tx.c test/loopback.c include/uba_tx.h
+$(OUT)/loopback: src/uba_tx.c test/loopback.c include/uba_tx.h include/uba_contract.h
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(WARN) src/uba_tx.c test/loopback.c -o $@
-$(OUT)/pages: src/uba_pages.c test/pages.c include/uba_pages.h include/uba_tx.h
+$(OUT)/pages: src/uba_pages.c test/pages.c include/uba_pages.h include/uba_tx.h include/uba_contract.h
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(WARN) src/uba_pages.c test/pages.c -o $@
-$(OUT)/idle_pages: src/uba_pages.c test/idle_pages.c include/uba_pages.h include/uba_tx.h
+$(OUT)/idle_pages: src/uba_pages.c test/idle_pages.c include/uba_pages.h include/uba_tx.h include/uba_contract.h
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(WARN) src/uba_pages.c test/idle_pages.c -o $@
 $(OUT)/capture: src/uba_capture.c test/capture.c include/uba_capture.h include/uba_contract.h include/uba_pages.h include/uba_tx.h

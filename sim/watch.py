@@ -14,7 +14,7 @@ OUT = ROOT / "build" / ("watch-net" if POST else "watch-sim")
 V = Path((ROOT / ".local/vivado").read_text().strip())
 
 
-def vector(steps, packets, cause, tick, seq, *, end=400, gpio=None, high=0, post=None):
+def vector(steps, packets, cause, tick, seq, *, end=400, gpio=None, high=0, post=None, fs=False, fast=False, levels=()):
     policy = dict(steps=steps)
     if gpio:
         policy["gpio"]=gpio
@@ -27,14 +27,50 @@ def vector(steps, packets, cause, tick, seq, *, end=400, gpio=None, high=0, post
         if type(p) is int:
             stimuli[t]=p
             continue
+        step=40 if fs else 1
+        if fs:
+            stimuli[t:t+step*len(p)]=[0x2010]*(step*len(p))
         for i,b in enumerate(p):
-            stimuli[t+i]=b|256|(512 if i==0 else 0)
-        stimuli[t+len(p)]=1024
+            stimuli[t+step*i]=b|256|(512 if i==0 else 0)
+        stimuli[t+len(p)*step]=1024
+    for first,last,level in levels:
+        for i in range(first,last):
+            stimuli[i] |= level << 19
     stop=-1 if post is None else tick+post
-    return "%x %d "%(int.from_bytes(cfg,"little"),end)+" ".join("%x"%v for v in stimuli), (cause,tick,seq,stop,high)
+    return "%x %d %d %d "%(int.from_bytes(cfg,"little"),end,fs,fast)+" ".join("%x"%v for v in stimuli), (cause,tick,seq,stop,high)
 
 
 def vectors():
+    for index, event in enumerate(("reset", "suspend", "resume")):
+        yield vector([dict(event=event)], [(20, 1 << (16+index))], 25+index, 20, 0, post=20)
+    # tb_watch shortens the shared quiet threshold to 1024 ticks. The
+    # first post-wake SOP emits activity before the SOF descriptor at EOP.
+    for fs in (False,True):
+        wake=[(5,b"\xd2"),(1200,2<<16),(1500,4<<16),(2000,token(0xa5))]
+        for names in (("resume","sof"),("suspend","resume","sof"),
+                      ("bus_idle","resume","activity","sof"),("activity","sof")):
+            steps=[dict(event=e) for e in names]
+            yield vector(steps,wake,23+256*(len(names)-1),2000,2,end=2200,post=180,fs=fs,fast=True)
+        timed=[dict(event="resume"),dict(event="sof",timeout_ticks=30)]
+        yield vector(timed,wake,279,2000,2,end=2200,fs=fs,fast=True)
+        yield vector(timed,wake+[(1800,32768)],0,0,0,end=2200,fs=fs,fast=True)
+        yield vector(timed,wake[:-1]+[(2000,b"\xd2"),(2120,token(0xa5))],0,0,0,end=2300,fs=fs,fast=True)
+        # Drive the physical observer through J -> K -> EOP without
+        # injecting any event. Model FS readback while the HS lease is held.
+        levels=[(50,1500,1),(1500,1800,2),(1810,2000,1)]
+        steps=[dict(event=e) for e in ("suspend","resume","activity","sof")]
+        yield vector(steps,[(5,b"\xd2"),(2000,token(0xa5))],791,2000,2,
+                     end=2200,fs=fs,fast=True,levels=levels,post=180)
+    yield vector([dict(event=e) for e in ("reset","bus_idle","se0_long","sof")],
+                 [(5,b"\xd2"),(2000,token(0xa5))],791,2000,2,end=2200,fs=True,
+                 fast=True,levels=[(50,80,1),(1900,2000,1)])
+    if not POST:
+        # Production QUIET/REVERT/LEVEL/SETTLE, with no synthetic bus hits.
+        for fs in (False,True):
+            steps=[dict(event=e) for e in ("suspend","resume","sof")]
+            yield vector(steps,[(5,b"\xd2"),(204000,token(0xa5))],535,204000,2,
+                         end=204200,fs=fs,post=180,
+                         levels=[(50,201000,1),(201000,203960,2),(203970,204000,1)])
     t=token(0x69)
     d=data(b"ABCDEF")
     bad=d[:-1]+bytes([d[-1]^1])
@@ -93,6 +129,21 @@ def vectors():
                  [(20,b"\xd2")],9,20,1,gpio=dict(output="high",width_ticks=13),high=13)
 
 
+    # FS PID timestamps, with RXCMDs between valid bytes. No device-specific profile.
+    fs_request=data(bytes.fromhex("8006000100001200"))
+    read=[(20,setup),(220,fs_request),(740,b"\xd2")]
+    yield vector([dict(event="setup",windows=[dict(mask=65535,value=0x680)]),
+                  dict(event="ack",direction="setup",endpoint=0)],read,265,740,3,fs=True,end=900)
+    yield vector([dict(event="response_timeout")],read,0,0,0,fs=True,end=900)
+    yield vector([dict(event="response_timeout")],[(20,t)],14,276,0,fs=True)
+    for dt,ok in ((149,False),(150,True),(200,True),(255,True),(256,False)):
+        yield vector([dict(event="nak",**pipe)],[(20,t),(20+dt,b"\x5a")],
+                     7 if ok else 0,20+dt if ok else 0,2 if ok else 0,fs=True)
+    for number,want in [(1,False),(2,True)]:
+        yield vector([dict(event="sof_error")],[(10,token(0xa5,0,0)),(60010,token(0xa5,number,0))],
+                     13 if want else 0,60010 if want else 0,2 if want else 0,end=60200,fs=True)
+
+
 def main():
     OUT.mkdir(exist_ok=True,parents=True)
     cases=list(vectors())
@@ -108,7 +159,7 @@ def main():
         libs = ["-L","unisims_ver","glbl"]
     else:
         files.extend(["uba_contract","watch_events","watch_step","watch_engine"])
-    call("xvlog","-sv",*[str(rtl/(n+".sv")) for n in files],str(ROOT/"sim/tb_watch.sv"))
+    call("xvlog","-sv",*[str(rtl/(n+".sv")) for n in files],str(ROOT/"rtl/frontend/bus_monitor.sv"),str(ROOT/"sim/tb_watch.sv"))
     call("xelab","tb_watch",*libs,"-s","w","-timescale","1ns/1ps")
     call("xsim","w","-runall")
     results=(OUT/"watch.out").read_text().splitlines()

@@ -54,16 +54,59 @@ static int snapshot(volatile uint32_t *r,struct uba_pages *s,int final)
     for(unsigned i=0;i<16;i++) buf[i]=r[UBA_RESULT+i];
     return uba_window_event(s,buf,r[UBA_APPLIED],final);
 }
+/* Called only on an idle DMA lane. Switch the passive receiver, never
+ * reset the PHY or change VBUS. A capture starts only after readback. */
+static int listener_ok(volatile uint32_t *r,unsigned fs)
+{
+    return r[1]==fs && (r[2]&~12u)==(fs?0x00498811u:0x00488801u) && r[3]==0x00040424;
+}
+/* Probe ownership is asserted only for temporary non-driving HS -> FS
+ * observation. FAIL removes it. Always verify normal readback after STOP. */
+static int listening(volatile uint32_t *r,unsigned fs)
+{
+    uint32_t status=r[2];
+    return r[1]==fs && r[3]==0x00040424 &&
+        ((status&~12u)==(fs?0x00498811u:0x00488801u) ||
+         (!fs && (status&128u) && !(status>>24) &&
+          ((status>>16)==0x48 || (status>>16)==0x49)));
+}
+enum { BUS_ID=14, BUS_QUEUE=0x240/4, BUS_HEAD=0x250/4 };
+static int drain_bus(volatile uint32_t *r,struct uba_pages *s)
+{
+    for(unsigned n=0;n<256 && (r[BUS_QUEUE]&1);n++) {
+        if(s) {
+            uint32_t v[4];
+            for(unsigned i=0;i<4;i++) v[i]=r[BUS_HEAD+i];
+            int rc=uba_bus_event(s,v);
+            if(rc) return rc;
+        }
+        fence(); r[BUS_QUEUE]=1; fence();
+    }
+    return 0;
+}
+static int select_listener(volatile uint32_t *r,unsigned fs)
+{
+    if (listener_ok(r,fs)) return 0;
+    if (!listener_ok(r,!fs)) return -ENOLINK;
+    r[1]=fs; fence();
+    uint64_t deadline=now_ms()+100;
+    do {
+        usleep(100);
+        if (listener_ok(r,fs)) return 0;
+    } while (now_ms()<deadline);
+    return -ENOLINK;
+}
 static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages *s,
                    const struct uba_request *req,uba_stop_fn stop_requested)
 {
     const uint32_t duration=req->ms;
     const enum uba_profile profile=req->profile;
-    if (r[0]!=0x55414e31 || r[7]!=0x30000002 || r[MAGIC]!=0x444d4131) return -ENODEV;
+    if (r[0]!=0x55414e31 || r[7]!=0x30000003 || r[MAGIC]!=0x444d4131) return -ENODEV;
     if (r[STAT]&4) return -EIO;
     if ((r[STAT]&7)!=2 || (r[CTRL]&1) || r[HEAD]!=r[TAIL]) return -EBUSY;
-    if (profile!=UBA_TEST && (r[1]!=0 || (r[2]&~12u)!=0x00488801 || r[3]!=0x00040424))
-        return -ENOLINK;
+    if (profile!=UBA_TEST && select_listener(r,req->fs)) return -ENOLINK;
+    if(r[BUS_ID]!=0x42555331) return -ENOTSUP;
+    drain_bus(r,NULL); // clear leftovers from a cancelled transport
     uint32_t tail=r[TAIL],done=r[DONE];
     const bool gated=profile==UBA_FILTER;
     const unsigned mode=gated ? 4u : profile==UBA_TEST ? 2u : 0u;
@@ -117,7 +160,8 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
             r[CTRL]=mode; fence(); stop=1; deadline=now+10000;
         }
         if ((r[STAT]&6)!=2) {rc=-EIO;break;}
-        if (!rc && profile!=UBA_TEST && (r[2]&~12u)!=0x00488801) rc=-ENOLINK;
+        if (!rc && profile!=UBA_TEST && !listening(r,req->fs)) rc=-ENOLINK;
+        if(!rc && !s->awaiting_token) rc=drain_bus(r,s);
         if (now>deadline) {rc=-ETIMEDOUT;break;}
         if (now>=next && !rc) {rc=uba_pages_flush(s);next=now+40;}
         if (now>=heartbeat && !rc && !stop) {
@@ -152,6 +196,16 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
     }
     r[CTRL]=mode; fence();
     if (!rc && (r[STAT]&7)!=2) rc=-EIO;
+    if(!rc && profile!=UBA_TEST) {
+        deadline=now_ms()+100;
+        while(!listener_ok(r,req->fs)) {
+            if(!listening(r,req->fs) || now_ms()>deadline) return -ENOLINK;
+            usleep(50);
+        }
+        usleep(10); // allow final clipped intervals to cross the async FIFO
+        rc=drain_bus(r,s);
+        if(!rc && r[BUS_QUEUE]) rc=-EOVERFLOW; // never mark an incomplete trace LAST
+    }
     if (!rc) {
         uint64_t seen=((uint64_t)r[SEEN_HI]<<32)|r[SEEN_LO];
         uint64_t folded=((uint64_t)r[FOLD_HI]<<32)|r[FOLD_LO];
@@ -177,6 +231,7 @@ int uba_live_request(const struct uba_request *req,uba_block_fn publish,void *co
     if (regs!=MAP_FAILED && mem!=MAP_FAILED) {
         struct uba_pages s;
         rc=uba_pages_init(&s,req->run,uba_capture_format(req->profile),publish,context);
+        s.speed=req->fs?1:2;
         if (!rc) rc=uba_window_open(&s,req,BYTES);
         if (!rc) rc=capture(regs,mem,&s,req,stop_requested);
         uba_window_close(&s);

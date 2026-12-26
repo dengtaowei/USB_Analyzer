@@ -33,9 +33,9 @@ def reload_policy(path, bank):
     return update
 
 
-def record_series(link,target,run,ms,count=1,test=False,observer=None,profile=None,bank=None,path=None):
+def record_series(link,target,run,ms,count=1,test=False,observer=None,profile=None,bank=None,path=None,speed="hs"):
     if count == 1:
-        return record(link,target,run,ms,test,observer,profile,bank,reload_policy(path,bank) if path else None)
+        return record(link,target,run,ms,test,observer,profile,bank,reload_policy(path,bank) if path else None,speed=speed)
     if not 2<=count<=10000 or run<1 or run+count>2**64 or test or observer or path or bank is None:
         raise ValueError("invalid segment request")
     manifest = target.with_suffix(".segments.jsonl")
@@ -46,7 +46,7 @@ def record_series(link,target,run,ms,count=1,test=False,observer=None,profile=No
         previous = None
         for i,name in enumerate(names):
             start=time.monotonic()
-            result=record(link,name,run+i,ms,profile=profile,bank=bank)
+            result=record(link,name,run+i,ms,profile=profile,bank=bank,speed=speed)
             end=time.monotonic()
             result.update(segment=i+1,file=name.name,host_start=start,host_end=end,
                           rearm_s=None if previous is None else start-previous)

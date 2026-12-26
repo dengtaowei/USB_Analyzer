@@ -7,8 +7,8 @@ bool readMetadata(Stats &s,u64 seq,u64 tick,u64 expected,const QByteArray &body)
     auto fields=body.split(' ');
     const auto tag=fields.takeFirst();
     if(tag!="WATCH" && tag!="NOTE" && tag!="WINDOW" && tag!="RECFG" &&
-       tag!="COUNTS" && tag!="STAT" && tag!="OMIT")return false;
-    require(s.version==2 && seq==expected,"事件记录序号不连续");
+       tag!="COUNTS" && tag!="STAT" && tag!="OMIT" && tag!="BUS")return false;
+    require((s.version==2 || tag=="BUS") && seq==expected,"事件记录序号不连续");
     QVector<u64> v;
     for(const auto &x:fields){
         bool ok;
@@ -17,7 +17,29 @@ bool readMetadata(Stats &s,u64 seq,u64 tick,u64 expected,const QByteArray &body)
         v<<n;
     }
     constexpr u64 limit=1ULL<<48;
-    if(tag=="WATCH" || tag=="NOTE"){
+    if(tag=="BUS"){
+        require(v.size()==UBA_FIELDS_BUS && v[0]>=1 && v[0]<=4 && v[1]<=v[2] &&
+                v[2]==tick && tick<limit && v[3]<32 && (v[3]&3)!=3 &&
+                (v[0]!=4 || !(v[3]&~2ull)),"总线事件字段无效");
+        BusInterval row{int(v[0]),int(v[3]),v[1],v[2],0};
+        auto &pending=s.pendingBus;
+        if(row.flags&BusInterval::Open){
+            require(!pending.kind,"总线事件起点重复");
+            pending=row;
+            return true;
+        }
+        if(row.kind==BusInterval::Blind)s.blindTicks+=row.last-row.first;
+        else{
+            require(pending.kind==row.kind && pending.first==row.first &&
+                    pending.last<=row.last && !(pending.flags&~(row.flags|BusInterval::Open)),
+                    "总线事件没有匹配的起点");
+            row.qualified=pending.last;
+            pending={};
+        }
+        ++s.busCounts[row.kind];++s.busTotal;
+        if(s.intervals.size()==512)s.intervals.removeFirst();
+        s.intervals.append(row);
+    }else if(tag=="WATCH" || tag=="NOTE"){
         require(v.size()==(tag=="WATCH"?UBA_FIELDS_WATCH:UBA_FIELDS_NOTE) && !(v[0]&~0x71full)
                 && (v[0]&31)>0 && (v[0]&31)<=UBA_EVENT_COUNT && v[1]<limit && v[2]<seq,"无效事件标记");
         if(tag=="NOTE"){

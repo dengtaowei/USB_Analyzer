@@ -27,8 +27,8 @@ class Tail:
                 return self.stream.read(n)
 
 
-def record(link, target, run, ms, test=False, observer=None, profile=None, bank=None, updates=None):
-    capture = plan(run, ms, test, profile, bank)
+def record(link, target, run, ms, test=False, observer=None, profile=None, bank=None, updates=None, speed="hs"):
+    capture = plan(run, ms, test, profile, bank, speed)
     v2 = capture.version[1] == 2
     allowed = capture.effects
     trigger = TriggerTracker(capture.version[1], allowed.triggers, allowed.watch, capture.response)
@@ -60,6 +60,8 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
             if test and (r.raw != b"\xd2" or r.rx_error or
                          (prev is not None and r.ticks - prev != 256)):
                 raise ValueError("test stream mismatch at %d" % expected)
+            if r.speed != (1 if speed=="fs" else 2):
+                raise ValueError("packet speed differs from selected PHY")
             packets += 1
             expected += 1
             prev = r.ticks
@@ -109,7 +111,7 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
             buf = _exact(link, n)
             h = blocks.HEADER.unpack_from(buf)
             if (h[:6] != capture.version + (64, run, index, 60000000)
-                    or h[6] != n - 64 or h[-2] & ~blocks.LAST
+                    or h[6] != n - 64 or blocks.link_speed(h[-2]) not in ((1,) if speed=="fs" else (0,2))
                     or (not v2 and zlib.crc32(buf[64:], zlib.crc32(buf[:60])) != h[-1])):
                 raise ValueError("bad framing, sequence or CRC at DMA block %d" % index)
             # For a long capture validate incrementally, with no second disk pass.
@@ -136,7 +138,7 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
     else:
         os.link(str(temp), str(target))
         temp.unlink()
-    result = dict(run=run, source="selftest" if test else "J4", blocks=index, bytes=total,
+    result = dict(run=run, speed=speed, source="selftest" if test else "J4", blocks=index, bytes=total,
                 packets=packets, gap_events=gaps, dropped_packets=missing,
                 capture_ms=ms, transfer_s=round(seconds, 4))
     if v2:

@@ -138,6 +138,15 @@ int main(int argc,char **argv)
     run(NULL,2);
     for(unsigned i=0;i<=4;i++) {pipe_test(0,i);pipe_test(1,i);}
     policy_test();
+    struct uba_pages bus;
+    assert(!uba_pages_init(&bus,1,UBA_FORMAT_RAW,send,NULL));
+    // 48-bit first and last, crossing the 32-bit boundary.
+    uint32_t head[]={0xffffffff,0x00950000,65536,0x1101};
+    assert(!uba_bus_event(&bus,head));
+    assert(!memcmp(bus.buf+UBA_HEADER+24,"BUS 1 4294967295 4294967445 17",30));
+    assert(bus.output_seq==1 && bus.tick==0 && !bus.len);
+    head[3]=0x300;
+    assert(uba_bus_event(&bus,head)==-EBADMSG);
     puts("PS window PASS");
     return 0;
 }

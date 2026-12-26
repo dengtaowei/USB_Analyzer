@@ -36,7 +36,7 @@ def simulate(vivado):
     print(log[-600:])
     if "DMA PASS:" not in log or "Fatal:" in log:
         raise RuntimeError("simulation failed")
-    call(vivado/"xvlog.bat", "-sv", ROOT/"rtl/filter/hs_idle_policy.sv",
+    call(vivado/"xvlog.bat", "-sv", ROOT/"rtl/filter/uba_contract.sv", ROOT/"rtl/filter/hs_idle_policy.sv",
          ROOT/"rtl/filter/data_rules.sv", ROOT/"rtl/filter/transaction_match.sv", ROOT/"rtl/filter/capture_policy.sv", ROOT/"rtl/filter/filter_commit.sv",
          ROOT/"sim/tb_filter_commit.sv", cwd=folder)
     call(vivado/"xelab.bat", "tb_filter_commit", "-timescale", "1ns/1ps", "-s", "filter_commit_sim", cwd=folder)
@@ -48,8 +48,8 @@ def simulate(vivado):
     if "FILTER COMMIT PASS" not in log or "Fatal:" in log:
         raise RuntimeError("idle simulation failed")
     call(vivado/"xvlog.bat", "-sv", ROOT/"rtl/board/cdc_snapshot.sv",
-         ROOT/"rtl/filter/uba_contract.sv", ROOT/"rtl/filter/watch_events.sv", ROOT/"rtl/filter/watch_step.sv", ROOT/"rtl/filter/watch_engine.sv",
-         ROOT/"rtl/dma/watch_commit.sv", ROOT/"rtl/dma/capture_stream.sv", ROOT/"sim/tb_stream.sv", ROOT/"sim/tb_watch_commit.sv", cwd=folder)
+         ROOT/"rtl/filter/watch_events.sv", ROOT/"rtl/filter/watch_step.sv", ROOT/"rtl/filter/watch_engine.sv",
+         ROOT/"rtl/frontend/bus_monitor.sv", ROOT/"rtl/dma/bus_queue.sv", ROOT/"rtl/dma/watch_commit.sv", ROOT/"rtl/dma/capture_stream.sv", ROOT/"sim/tb_stream.sv", ROOT/"sim/tb_watch_commit.sv", cwd=folder)
     call(vivado/"xelab.bat", "tb_watch_commit", "-timescale", "1ns/1ps", "-s", "commit_sim", cwd=folder)
     with (folder/"commit.txt").open("wb") as f:
         subprocess.run([str(vivado/"xsim.bat"),"commit_sim","-runall"],cwd=str(folder),

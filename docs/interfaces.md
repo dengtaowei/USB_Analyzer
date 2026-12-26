@@ -24,7 +24,7 @@ capture_frontend 输入为已完成非驱动配置的 USB3300 接收信号。所
 | 8 / 16 / 24 | u64 × 3 | run_id、从 0 开始的块号、tick_hz |
 | 32 / 36 | u32 × 2 | 记录区字节数、记录数 |
 | 40 / 48 | u64 × 2 | 首末记录 seq，空终块均为 0 |
-| 56 / 60 | u32 × 2 | 标志 bit0 为 LAST、CRC32 |
+| 56 / 60 | u32 × 2 | 标志 bit0 为 LAST，bits 9:8 为监听速率（0 未声明，1 FS，2 HS），其余位为 0。后一个 u32 为 CRC32 |
 
 记录头为 24 B，依次为 ticks:u64、seq:u64、kind:u8、speed:u8、flags:u16、size:u16、aux:u16。紧跟 size 个字节，补零至 8 B 边界。aux 和未定义位必须为 0。
 包记录 kind=0，speed=0/1/2 对应未知/FS/HS，flags bit0 为 RXERROR。载荷从 PID 到可见 CRC，长度不为 0。包号从 1 单调增长。事件记录 speed 和 flags 均为 0，UTF-8 正文，seq 表示首个受影响包号或边界后的下一个包号。kind 依次为 1 gap、2 reset、3 filtered、4 truncated、5 mark、6 clock_loss。除 mark 外都会清除 Token 关联状态。
@@ -34,6 +34,8 @@ capture_frontend 输入为已完成非驱动配置的 USB3300 接收信号。所
 ## FILTER 控制与 UBA2
 
 RAW 请求为 16 B 的 REC1，内部自检使用 TST1，两者返回 BLK1 和 UBA1。使用 FILTER 时先发小端 `<4sIQ>` 的 `CAP2,0,0`，同格式回复 `CAP2,errno,features`。bit4 表示支持 FILTER。一次写入 `FILT,ms,run` 和 [72 字节策略](filter.md)，共 88 字节。bit5 另表明支持 [事件扩展](watch.md)，请求可附加 192 字节，运行中使用 EDIT 更新事件序列。PS 校验 PL 能力、写入并读回策略、等待模式切换确认。响应头为 `BLK2,errno,bytes`，零长成功响应为心跳。协商失败或超时会报错。FILTER 允许 100 至 43,200,000 ms，12 小时是参数上限。
+
+CAP2 bit6 声明 [FS 监听](speed.md)。REC1 和 FILT 的第二个 u32 使用 bit31 选择 FS，清零为 HS，低 31 位为毫秒数。TST1 仅支持内部 HS 测试。速率从请求到 LAST 固定，EDIT 不改速率。每个块均声明同一速率，包括统计、空终块与压缩记录所在块。压缩的 NAK 对按块速率展开，单包的速率必须与已声明的块速率一致。
 
 支持提前停止的服务同时设置 CAP2 的 bit1。Qt 检测能力后开始一次连续录制。客户端发送 `<4sIQ>` 的 `STOP,0,run_id`，PS 独立读取 Bulk OUT，运行号匹配时按正常到期路径清 RUN、排空 DMA、核对计数并提交 LAST。STOP 没有独立的 Bulk IN 回复。过期或错误运行号的 STOP 被丢弃。只有通过 LAST 校验才完成归档。一次仅允许一个客户端和一个活动请求。空闲总线下客户端可能等到下一次心跳再发 STOP。Python 录制仍可按时限工作。
 

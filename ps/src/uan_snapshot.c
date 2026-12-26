@@ -70,7 +70,7 @@ static unsigned read_bram(void)
     volatile const uint32_t *p = mmap(NULL, 0x40000, PROT_READ, MAP_SHARED, fd, 0x43d40000);
     close(fd);
     if (p==MAP_FAILED) return 0;
-    if (p[0]!=0x55414e31 || (p[7]!=0x30000001 && p[7]!=0x30000002) ||
+    if (p[0]!=0x55414e31 || (p[7]!=0x30000001 && p[7]!=0x30000002 && p[7]!=0x30000003) ||
         p[1]!=0 || (p[2]&~12u)!=0x00488801 || p[3]!=0x00040424) return 0;
     uint32_t count = p[4];
     unsigned n = count&0x7fff;

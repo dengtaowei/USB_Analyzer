@@ -19,7 +19,7 @@ set options {}
 if {$dma} {
  set_property XPM_LIBRARIES {XPM_FIFO XPM_MEMORY XPM_CDC} [current_project]
  read_verilog -sv [list $here/../filter/uba_contract.sv $here/../filter/watch_events.sv $here/../filter/watch_step.sv $here/../filter/watch_engine.sv]
- read_verilog -sv [list $here/../frontend/ulpi_rx.sv $d/packet_encoder.sv $here/../filter/payload_probe.sv $here/../filter/usb_data_evidence.sv $d/stream_encoder.sv $d/source_guard.sv $d/watch_commit.sv $d/capture_stream.sv $d/hp_writer.sv $d/lane.sv $here/../filter/hs_idle_policy.sv $here/../filter/data_rules.sv $here/../filter/transaction_match.sv $here/../filter/capture_policy.sv $here/../filter/filter_commit.sv]
+ read_verilog -sv [list $here/../frontend/bus_monitor.sv $d/bus_queue.sv $here/../frontend/fs_serial_rx.sv $here/../frontend/ulpi_rx.sv $d/packet_encoder.sv $here/../filter/payload_probe.sv $here/../filter/usb_data_evidence.sv $d/stream_encoder.sv $d/source_guard.sv $d/watch_commit.sv $d/capture_stream.sv $d/hp_writer.sv $d/lane.sv $here/../filter/hs_idle_policy.sv $here/../filter/data_rules.sv $here/../filter/transaction_match.sv $here/../filter/capture_policy.sv $here/../filter/filter_commit.sv]
  set options [list -verilog_define UBA_DMA -include_dirs $d]
 }
 if {$dma} {read_xdc $here/watch.xdc}

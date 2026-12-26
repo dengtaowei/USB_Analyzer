@@ -1,25 +1,29 @@
 # 领航者 Zynq-7020 从 SD 启动分析仪
 
-适用 V3.9 底板、J4 USB3300 直通模块、PS USB0 上传和 FILTER 位流。该镜像启动后自动初始化高速监听，等待电脑发起录制。采集文件写到电脑，SD 卡只负责启动。无需 JTAG 下载，无需登录后手动设置 PHY。
+适用 V3.9 底板、J4 USB3300 直通模块、PS USB0 上传和 FILTER 位流。该镜像启动后默认初始化高速监听，电脑开始录制时可[选择 FS 或 HS](speed.md)。采集文件写到电脑，SD 卡只负责启动。无需 JTAG 下载，无需登录后手动设置 PHY。
 
 ## 日常启动和抓包
 
 1. 断电时确认启动选择为 SD，P4 选择 Slave，J4 转接板的 JP1 拔掉。小模块的 USB-A 和 Mini-B 都留空。底板 USB_Slave Type-C 接 Windows。
 2. 上电让系统自行启动。串口 115200 可看到 `UBA SD: HS listener ready, VBUS drive off, DMA idle` 和 `UBA1 PS USB0 enabled on ci_hdrc.0`。若出现 `listener unavailable`，保留两口空置，先检查接线、模块和外部时钟。
-3. 在仓库根目录运行以下 PowerShell 命令。要抓枚举，先启动录制，再将模块 Mini-B 接被测主机，等约两秒后把高速外设插入模块 USB-A。JP1 全程拔掉。已经接好设备时可直接录制后续流量。
+3. 在仓库根目录运行以下 PowerShell 命令。要抓枚举，先启动录制，再将模块 Mini-B 接被测主机，等约两秒后把对应速率的外设插入模块 USB-A。JP1 全程拔掉。已经接好设备时可直接录制后续流量。
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
 python -m usbana record build/sd301.uba --run 301 --ms 60000 --preset idle --rules examples/rules.json --out build/sd301-view
 ```
 
-`idle` 会汇总稳定的 SOF 和重复的 LPM NYET。若需逐包分析这些流量，改用 `--profile raw`。每次使用新的文件名、运行号和输出目录。请等当前命令完成并退出再开始下一次，RAW 会在采集结束后回读校验文件，期间仍占用 WinUSB。
+全速外设在上述命令末尾加 `--speed fs`，默认 `--speed hs`。`idle` 会汇总稳定的 SOF 和重复的 LPM NYET。若需逐包分析这些流量，改用 `--profile raw`。每次使用新的文件名、运行号和输出目录。请等当前命令完成并退出再开始下一次，RAW 会在采集结束后回读校验文件，期间仍占用 WinUSB。
 
 重启或断电前，等录制完成，从被测主机安全弹出并拔下外设，再断开模块 Mini-B。底板 Type-C 可保留。请勿带电改动跳帽。
 
+## 双速监听版
+
+启动时先在 HS 下核验 USB3300，选择下次 FS 采集使用 PL 串行接收器。空载往返切速、全速枚举和硬件触发已在实板验证。两种接收路径的实测数据见[全速对照](speed.md)。
+
 ## 事件版
 
-PL 与 PS 使用 EVT2，更新时必须配套使用同一次构建的 BOOT.BIN 与 image.ub。此版本已通过 SD 启动、枚举触发、热更新、端点统计、DMA 回绕和手动停止的实板验证。CAP2 返回 0x32，包含 STOP、FILTER 和事件扩展。启用统计时可以关闭普通包上传。查看[事件操作和实测范围](watch.md)。
+PL 与 PS 使用 EVT2，更新时必须配套使用同一次构建的 BOOT.BIN 与 image.ub。此版本已通过 SD 启动、枚举触发、热更新、端点统计、DMA 回绕和手动停止的实板验证。双速版要求 PL 版本 0x30000003，CAP2 返回 0x72，包含 STOP、FILTER、事件扩展和 FS。启用统计时可以关闭普通包上传。查看[事件操作和实测范围](watch.md)。
 
 ## 基础 FILTER 版 SD 启动验证
 

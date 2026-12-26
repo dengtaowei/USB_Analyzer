@@ -1,5 +1,7 @@
 # USB Scope · Qt 桌面协议分析仪
 
+用 **总线事件** 或 Ctrl+B 打开 [BUS1 时间表](../docs/bus-events.md)。选择 FS 或 HS 后，RAW 和 FILTER 都记录线态区间。FILTER 另有 Reset 候选、Suspend、Resume 触发预设，可编辑预触发及触发后时间。高速探测会留下接收盲区。AI 联调的 `bus on` 和 `bus off` 可切换该视图。
+
 Windows 64 位版本使用 Qt 5.14.2、C++17 和系统 WinUSB。解压整个文件夹后打开 `UsbScope.exe`，保留同目录的 DLL、qt.conf 和 platforms。桌面程序运行不需要 Python、Wireshark 或 Qt Creator。
 
 ## 事件与端点统计
@@ -10,10 +12,10 @@ AI 联调新增 editor on/off、watchEvent、applyEvent、stats on/off。切换�
 
 ## 抓包
 
-1. 领航者底板 USB_Slave Type-C 接 Windows。J4 USB3300 监听时 JP1 保持断开。重启前让 J4 模块两口都空置。等到监听器进入高速非驱动模式后再连接被测总线。
-2. 确认右上角已连接。选 **RAW** 采集原包，或选 **FILTER** 再选预设。默认预设仅无损压缩 NAK 轮询。要保留 SOF 时序，请关闭 SOF 汇总。截短的长包只保留首尾各 14 字节载荷。详见[硬件策略](../docs/filter.md)。
+1. 领航者底板 USB_Slave Type-C 接 Windows。J4 USB3300 监听时 JP1 保持断开。重启前让 J4 模块两口都空置。等到监听器进入非驱动模式后再连接被测总线。
+2. 确认右上角已连接。“监听”选择被测总线速率，FS 12 Mb/s 或 HS 480 Mb/s，默认 HS。切速前先停止录制。选 **RAW** 采集原包，或选 **FILTER** 再选预设。默认预设仅无损压缩 NAK 轮询。要保留 SOF 时序，请关闭 SOF 汇总。截短的长包只保留首尾各 14 字节载荷。详见[硬件策略](../docs/filter.md)。
 3. 单击“开始采集”或按 F5。要抓枚举，先开始再接被测设备。单击“停止”或按 F6 可提前结束，等待左下角显示“已保存”。停止会排空 DMA 和校验最后一个块，空闲时可能需要约一秒。RAW 时长上限 1 小时，FILTER 上限 12 小时，持续满负荷性能尚未验证。
-4. 默认自动保存到当前用户“文档”下的 `USB Scope`，可以用“保存位置”更改。每次生成一个新文件。仅收到完整结束块并校验成功后才将 `.partial` 改为 `.uba`。桌面程序需要 CAP2 bit1 的 STOP 支持，FILTER 还需 bit4，事件扩展另需 bit5。请勿让多个程序同时占用 USB0。
+4. 默认自动保存到当前用户“文档”下的 `USB Scope`，可以用“保存位置”更改。每次生成一个新文件。仅收到完整结束块并校验成功后才将 `.partial` 改为 `.uba`。FS 需要 CAP2 bit6 和配套固件，详见[速率说明](../docs/speed.md)。桌面程序需要 CAP2 bit1 的 STOP 支持，FILTER 还需 bit4，事件扩展另需 bit5。请勿让多个程序同时占用 USB0。
 
 ## 回放与 Filter
 

@@ -7,9 +7,10 @@ reg() { devmem "$1" 32; }
 fail() { echo "UBA SD: listener unavailable ($1), leave J4 disconnected"; exit 1; }
 echo "UBA SD: initializing passive HS listener, JP1 must be open"
 [ "$(reg 0x43d40000)" = 0x55414E31 ] || fail image
-[ "$(reg 0x43d4001c)" = 0x30000002 ] || fail version
+[ "$(reg 0x43d4001c)" = 0x30000003 ] || fail version
 [ "$(reg 0x43d40070)" = 0x46494C54 ] || fail FILTER
 [ "$(reg 0x43d401c4)" = 0x45565432 ] || fail EVT2
+[ "$(reg 0x43d40038)" = 0x42555331 ] || fail BUS1
 [ "$(reg 0x43d40004)" = 0x00000001 ] || fail state
 [ "$(reg 0x43d40040)" = 0x00000000 ] || fail DMA
 [ ! -d /sys/module/dwc2 ] || fail driver
@@ -27,4 +28,8 @@ usleep 100000
 [ "$(reg 0x43d40004)" = 0x00000000 ] || fail control
 [ "$(reg 0x43d40008)" = 0x00488801 ] || fail mode
 [ "$(reg 0x43d4000c)" = 0x00040424 ] || fail USB3300
+# Use the receive-only serial frontend on the next DMA FS selection.
+# The selector is writable only while idle in HS, after boot initialization.
+devmem 0x43d40018 32 1
+[ "$(reg 0x43d40018)" = 0x00000001 ] || fail frontend
 echo "UBA SD: HS listener ready, VBUS drive off, DMA idle"

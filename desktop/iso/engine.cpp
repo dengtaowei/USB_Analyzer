@@ -9,8 +9,8 @@ struct Analyzer::Impl {
     QMap<int,Track> tracks;
     Stamp sof;
     u64 slot=0;
-    int speed=0,pending=-1;
-    bool aligned=false;
+    int pending=-1;
+    BusTimeline timeline;
     explicit Impl(const QVector<Format> &preset){
         ep0.close=[this](int addr,int iface){
             for(auto i=tracks.begin();i!=tracks.end();){
@@ -53,42 +53,46 @@ struct Analyzer::Impl {
     Stamp stamp(u64 seq,u64 tick) const {
         Stamp a=sof; a.seq=seq;a.tick=tick;a.slot=slot;return a;
     }
-    void cut(u64 seq,u64 tick,int kind){
-        if(kind==3)report.folds++;else report.interruptions++;
+    void cut(u64 seq,u64 tick,const QString &reason,int nextFrame=-1){
+        if(reason=="FILTERED")report.folds++;else report.interruptions++;
+        const bool reset=reason=="RESET";
+        const bool cadence=reason=="SOF_GAP";
+        Stamp edge=stamp(seq,tick);
+        if(cadence){
+            // Locate opens the returning SOF. Its frame belongs to the new
+            // chain. HS microframe phase is unknown until the next rollover.
+            edge.sof=seq;edge.frame=nextFrame;edge.micro=timeline.micro();
+        }else timeline.boundary();
         for(auto &t:tracks){
             auto &s=report.streams[t.index];
-            if(t.batch.tokens || t.prev.seq || t.video.start.seq)
-                t.cut(s,stamp(seq,tick),kind==3?"FILTERED":kind==2?"RESET":"CAPTURE_GAP");
+            if(!t.batch.tokens && !t.prev.seq && !t.video.start.seq)continue;
+            // Keep a completed last service before sleep. Never infer a
+            // missing response when a gap cuts through a transaction.
+            if(cadence && t.batch.tokens && t.batch.tokens==t.batch.packets)t.service(s);
+            t.cut(s,edge,reason);
         }
-        ep0.reset(kind==2);
-        if(kind==2)tracks.clear();
-        pending=-1;sof={};aligned=false;
+        ep0.reset(reset);
+        if(reset)tracks.clear();
+        pending=-1;sof={};
     }
     void nextSof(const Packet &p){
-        const int quantum=p.speed==2?8000:1000;
-        if(sof.sof){
-            const double dt=double(p.tick-sof.tick)*quantum/report.hz;
-            const int jump=(p.frame-sof.frame+2048)%2048;
-            const bool hs=p.speed==2;
-            bool expected=hs?(aligned?jump==(sof.micro==7?1:0):jump<=1):jump==1;
-            if(!expected || speed!=p.speed || dt<0.75 || dt>1.25){
-                cut(p.seq,p.tick,1);
-            }else{
-                report.sofTicks+=p.tick-sof.tick;
-                report.sofNominalNs+=1000000000u/quantum;
-                if(hs && jump==1)aligned=true;
-            }
+        if(!timeline.sof(p,report.hz)){
+            cut(p.seq,p.tick,"SOF_GAP",p.frame);
+        }else if(sof.sof){
+            report.sofTicks+=p.tick-sof.tick;
+            report.sofNominalNs+=1000000000u/(p.speed==2?8000:1000);
         }
         for(auto &t:tracks)if(t.batch.tokens)t.service(report.streams[t.index]);
-        int micro=p.speed!=2?0:aligned?(sof.micro+1)%8:-1;
-        if(sof.frame!=p.frame && aligned)micro=0;
-        speed=p.speed;
-        sof={p.seq,p.tick,p.seq,++slot,p.frame,micro};
+        sof={p.seq,p.tick,p.seq,++slot,p.frame,timeline.micro()};
         pending=-1;
+    }
+    void invalid(const Packet &p){
+        ++report.packetErrors;
+        cut(p.seq,p.tick,"PACKET_ERROR");
     }
     void accept(const Packet &p){
         if(p.pid==Sof){
-            if(p.bad() || p.frame<0)cut(p.seq,p.tick,1);
+            if(p.bad() || p.frame<0)invalid(p);
             else nextSof(p);
             return;
         }
@@ -139,7 +143,7 @@ struct Analyzer::Impl {
             ++b.packets;
         }else if(p.bad() && p.ep<0){
             // Corrupt tokens cannot safely be attributed to an endpoint.
-            cut(p.seq,p.tick,1);
+            invalid(p);
         }
     }
 };
@@ -149,16 +153,42 @@ void Analyzer::accept(const Packet &p,u64 hz){
     impl->report.hz=hz;
     impl->accept(p);
 }
-void Analyzer::boundary(u64 seq,u64 tick,int kind){impl->cut(seq,tick,kind);}
+void Analyzer::busInterval(const BusInterval &row){impl->timeline.observe(row);}
+void Analyzer::boundary(u64 seq,u64 tick,int kind){
+    auto &r=impl->report;
+    switch(kind){
+    case 2: ++r.resets; impl->cut(seq,tick,"RESET");break;
+    case 3: impl->cut(seq,tick,"FILTERED");break;
+    case 4: ++r.truncations; impl->cut(seq,tick,"TRUNCATED");break;
+    case 6: ++r.clockLosses; impl->cut(seq,tick,"CLOCK_LOSS");break;
+    default: ++r.gaps; impl->cut(seq,tick,"CAPTURE_GAP");break;
+    }
+}
 void Analyzer::finish(){
     for(auto &t:impl->tracks)t.finish(impl->report.streams[t.index]);
     impl->tracks.clear();
 }
 Snapshot Analyzer::snapshot()const{
     auto snapshot=std::make_shared<Report>(impl->report);
+    snapshot->timeline=impl->timeline.snapshot();
+    const auto &breaks=snapshot->timeline.breaks;
     // Window summaries arrive after individual packet events within that window.
     auto earlier=[](const Event &a,const Event &b){return a.tick<b.tick;};
     for(auto &s:snapshot->streams){
+        // Relabel the immutable view only. A later BUS close may explain
+        // an earlier break without replaying packets or double-cutting.
+        for(int i=0;i<s.events.size();++i){
+            const auto &e=s.events.at(i);
+            if(e.code!="SOF_GAP")continue;
+            const auto it=std::lower_bound(breaks.cbegin(),breaks.cend(),e.seq,
+                [](const SofBreak &b,u64 seq){return b.seq<seq;});
+            if(it==breaks.cend() || it->seq!=e.seq)continue;
+            auto &row=s.events[i];
+            row.code=it->reason();
+            row.deltaMs=double(it->last-it->first)*1000/snapshot->hz;
+            row.note=it->evidence?"与总线事件重叠，重新同步":"SOF 不连续，原因未定";
+            if(it->has(BusInterval::Blind))row.note+=" · 高速接收盲区";
+        }
         if(!std::is_sorted(s.events.cbegin(),s.events.cend(),earlier))
             std::stable_sort(s.events.begin(),s.events.end(),earlier);
     }
