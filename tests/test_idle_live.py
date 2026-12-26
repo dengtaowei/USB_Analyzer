@@ -1,3 +1,4 @@
+from usbana.hardware import PRESETS, encode
 import io
 import json
 import subprocess
@@ -26,7 +27,7 @@ class Link:
 
 
 def feed(stream, tag=b"BLK2"):
-    return Link(live.REPLY.pack(b"CAP2", 0, 1) + live.REPLY.pack(tag, 0, 0)
+    return Link(live.REPLY.pack(b"CAP2", 0, 16) + live.REPLY.pack(tag, 0, 0)
                 + b"".join(live.REPLY.pack(tag, 0, len(b))+b for b in stream))
 
 
@@ -48,9 +49,9 @@ class IdleLive(unittest.TestCase):
         link = feed(self.blocks)
         observer = LiveFilter([{"name":"in_zlp","where":{"length":0,"token":"IN"}}],
                               self.path.parent/"report")
-        stats = live.record(link, self.path, 7, 43200000, observer=observer, profile="idle")
+        stats = live.record(link, self.path, 7, 43200000, observer=observer, profile="filter", bank=encode(PRESETS["idle"]))
         self.assertEqual(link.writes, [live.REQUEST.pack(b"CAP2", 0, 0),
-                                       live.REQUEST.pack(b"REC2", 43200000, 7)])
+                                       live.REQUEST.pack(b"FILT", 43200000, 7)+encode(PRESETS["idle"])])
         summary = observer.publish()
         self.assertEqual(summary["rule_hits"], {"in_zlp":0})
         with self.path.open("rb") as f:
@@ -79,7 +80,7 @@ class IdleLive(unittest.TestCase):
     def test_cross_second_interval_rejected_without_rules(self):
         self.rows[1] = self.rows[1]._replace(detail=self.span._replace(last_tick=60000000))
         with self.assertRaisesRegex(ValueError, "crosses PL second"):
-            live.record(feed(blocks.blocks(self.capture, 2)), self.path, 7, 100, profile="idle")
+            live.record(feed(blocks.blocks(self.capture, 2)), self.path, 7, 100, profile="filter", bank=encode(PRESETS["idle"]))
         self.assertFalse(self.path.exists())
 
     def test_missing_block_has_unknown_loss_in_report(self):
@@ -100,20 +101,20 @@ class IdleLive(unittest.TestCase):
         b[64+32+24] ^= 1
         b[60:64] = zlib.crc32(b[64:], zlib.crc32(b[:60])).to_bytes(4,"little")
         with self.assertRaisesRegex(ValueError,"filtered interval"):
-            live.record(feed([b]), self.path, 7, 100, profile="idle")
+            live.record(feed([b]), self.path, 7, 100, profile="filter", bank=encode(PRESETS["idle"]))
         self.assertFalse(self.path.exists())
 
     def test_never_silently_fall_back(self):
         old = Link(live.REPLY.pack(b"CAP2",0,0))
         with self.assertRaises(ValueError):
-            live.record(old,self.path,7,100,profile="idle")
+            live.record(old,self.path,7,100,profile="filter", bank=encode(PRESETS["idle"]))
         self.assertEqual(len(old.writes),1)
         with self.assertRaises(ValueError):
-            live.record(feed(self.blocks,b"BLK1"),self.path,7,100,profile="idle")
+            live.record(feed(self.blocks,b"BLK1"),self.path,7,100,profile="filter", bank=encode(PRESETS["idle"]))
         self.assertFalse(self.path.exists())
 
     def test_profile_contract(self):
-        for ms, test, profile in [(43200001,False,"idle"),(100,True,"idle"),
+        for ms, test, profile in [(43200001,False,"filter"),(100,True,"filter"),
                                   (3600001,False,"raw"),(100,False,"watch")]:
             with self.assertRaises(ValueError):
                 live.record(Link(b""),self.path,7,ms,test,profile=profile)
@@ -127,5 +128,5 @@ class IdleLive(unittest.TestCase):
     def test_undeclared_jump_after_span(self):
         self.rows[2]=self.rows[2]._replace(seq=8)
         with self.assertRaisesRegex(ValueError,"undeclared"):
-            live.record(feed(blocks.blocks(self.capture,2)), self.path, 7, 100, profile="idle")
+            live.record(feed(blocks.blocks(self.capture,2)), self.path, 7, 100, profile="filter", bank=encode(PRESETS["idle"]))
         self.assertFalse(self.path.exists())

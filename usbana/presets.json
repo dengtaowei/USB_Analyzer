@@ -1,0 +1,17 @@
+[
+  {"id":"poll","label":"无损压缩 NAK","policy":{"in_nak":true,"ping_nak":true}},
+  {"id":"sof","label":"仅汇总稳定 SOF","policy":{"sof":true}},
+  {"id":"idle","label":"空闲汇总 · SOF / LPM","policy":{"sof":true,"lpm":true}},
+  {"id":"quiet","label":"空闲汇总与轮询","policy":{"sof":true,"lpm":true,"in_nak":true,"ping_nak":true}},
+  {"id":"uvc","label":"UVC · EP1 异常触发","policy":{"in_nak":true,"ping_nak":true,"post_ms":500,"rules":[{"action":"trigger","direction":"in","endpoints":[1],"mask":16384,"value":16384},{"action":"keep","direction":"in","endpoints":[1],"mask":512,"value":512},{"action":"slice","direction":"in","endpoints":[1],"min_payload":64}]}},
+  {"id":"uac","label":"UAC · EP6 IN 仅时序","policy":{"in_nak":true,"ping_nak":true,"rules":[{"action":"slice","direction":"in","endpoints":[6],"min_payload":64}]}},
+  {"id":"enum","label":"枚举 · 读取描述符时触发","policy":{"in_nak":true,"post_ms":1000,"rules":[{"action":"trigger","direction":"setup","mask":65535,"value":1664}]}},
+  {"id":"offset","label":"偏移 4 匹配 55 AA","policy":{"rules":[{"action":"trigger","endpoints":[1],"offset":4,"mask":65535,"value":43605}]}},
+  {"id":"fault","label":"总线异常 · 保留现场","policy":{"pre_ms":500,"post_ms":100,"steps":[{"event":"error","actions":["mark","trigger"]}]}},
+  {"id":"silent","label":"EP6 IN · 静默 2 ms","policy":{"post_ms":200,"steps":[{"event":"data","direction":"in","endpoint":6},{"event":"silence","direction":"in","endpoint":6,"timeout_ticks":120000}]}},
+  {"id":"nak3","label":"连续 3 次 NAK","policy":{"post_ms":100,"steps":[{"event":"nak","times":3,"consecutive":true}]}},
+  {"id":"sequence","label":"配置后 EP6 连续 NAK","policy":{"pre_ms":250,"post_ms":100,"steps":[{"event":"setup","windows":[{"mask":65535,"value":2304}]},{"event":"nak","direction":"in","endpoint":6,"consecutive":true,"times":10,"timeout_ticks":60000000}]}},
+  {"id":"cbw","label":"MSC · READ(10)","policy":{"post_ms":300,"steps":[{"event":"data","direction":"out","min_payload":31,"max_payload":31,"windows":[{"mask":4294967295,"value":1128420181},{"offset":15,"mask":255,"value":40}]}]}},
+  {"id":"traffic","label":"端点统计 · 100 ms","policy":{"stats_ms":100,"stats_only":true}},
+  {"id":"capture","label":"枚举触发 · 前后窗口","policy":{"pre_ms":100,"post_ms":100,"steps":[{"event":"setup","windows":[{"mask":65535,"value":1664}]}]}}
+]

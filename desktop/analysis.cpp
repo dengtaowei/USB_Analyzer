@@ -1,0 +1,39 @@
+#include "analysis.h"
+#include <exception>
+
+namespace uba {
+template<class F> void Analysis::deliver(F callback){
+    for(int i=0;i<sinks.size();++i){
+        auto &sink=sinks[i];
+        if(!sink)continue;
+        QString reason;
+        try{callback(*sink);continue;}
+        catch(const Failure &e){reason=e.text;}
+        catch(const std::exception &e){reason=QString::fromLocal8Bit(e.what());}
+        catch(...){reason="未知错误";}
+        warnings.append(QString("分析器 %1 已停用 · %2").arg(base+i).arg(reason));
+        sink->failed();
+        sink.reset(); // Keep recording and feeding independent observers.
+    }
+}
+void Analysis::feed(const QVector<Packet> &packets,const QVector<Boundary> &markers,u64 hz){
+    deliver([&](PacketSink &sink){
+        int i=0;
+        for(const auto &m:markers){
+            while(i<m.before)sink.accept(packets[i++],hz);
+            if(m.kind==5)sink.metadata(m.seq,m.tick,m.body);
+            else sink.boundary(m.seq,m.tick,m.kind);
+        }
+        while(i<packets.size())sink.accept(packets[i++],hz);
+    });
+}
+void Analysis::discard() noexcept{
+    for(auto &sink:sinks)if(sink)sink->failed();
+}
+void Analysis::checkpoint(bool final){
+    deliver([&](PacketSink &sink){
+        if(final)sink.finish();
+        sink.checkpoint();
+    });
+}
+}

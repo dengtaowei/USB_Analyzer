@@ -56,7 +56,11 @@ State ScopeAgent::state() const{
     j["canStart"]=c.start->isEnabled();
     j["canStop"]=c.stop->isEnabled();
     j["agentOwned"]=j["busy"].toBool() && !owned.isEmpty() && j["file"].toString()==owned;
-    j["mode"]=c.mode->currentIndex()?"idle":"raw";
+    j["mode"]=c.mode->currentIndex()?"filter":"raw";
+    j["preset"]=c.presets->currentData(Qt::UserRole+1).toString();
+    j["hardware"]=c.hardware->text();
+    j["editor"]=c.editor->isChecked();j["stats"]=c.stats->isChecked();
+    j["watchEvent"]=c.event->currentData().toString();
     j["duration"]=c.duration->value();j["filter"]=c.filter->text();
     j["pid"]=c.pid->currentIndex()?c.pid->currentText():"*";
     j["addr"]=c.address->currentIndex()-1;j["ep"]=c.endpoint->currentIndex()-1;
@@ -67,6 +71,35 @@ State ScopeAgent::state() const{
     return j;
 }
 void ScopeAgent::bindFilters(){
+    for(QString key:{"editor","stats"}){
+        auto b=key=="editor"?c.editor:c.stats;
+        driver.controls[key]=b;
+        driver.commands[key]=[=](QString arg,const State &s){
+            check(idle(s) && (arg=="on" || arg=="off"),"需要空闲状态，选项为 on/off");
+            bool on=arg=="on";
+            auto p=action(key,b->text(),{{key,on}},[=]{if(b->isChecked()!=on)b->click();});
+            p.requirePixels=s[key].toBool()!=on;return p;
+        };
+    }
+    driver.controls["applyEvent"]=c.applyEvent;driver.controls["watchEvent"]=c.event;
+    driver.commands["applyEvent"]=[this](QString,const State &s){
+        check(idle(s) && s["editor"].toBool(),"请先打开事件编辑器");
+        auto p=action("applyEvent","应用事件策略",{{"editor",false}},[this]{c.applyEvent->click();});
+        p.resultTarget="hardware";return p;
+    };
+    driver.commands["watchEvent"]=[this](QString arg,const State &s){
+        int idx=c.event->findData(arg);
+        check(idx>=0 && idle(s) && s["editor"].toBool(),"无法选择该事件");
+        auto p=action("watchEvent","选择 "+c.event->itemText(idx),{{"watchEvent",arg}},[=]{c.event->setCurrentIndex(idx);});
+        p.requirePixels=s["watchEvent"]!=arg;return p;
+    };
+    driver.controls["hardware"]=c.hardware;
+    driver.commands["hardware"]=[this](const QString &arg,const State &s){
+        check(idle(s) && c.mode->currentIndex()==1 && arg.size()<=c.hardware->maxLength()
+              && !arg.contains('\n') && !arg.contains('\r'),"需要空闲的 FILTER 模式和单行硬件策略");
+        auto p=action("hardware","编辑采集前硬件策略",{{"hardware",arg}},{});
+        p.editor=c.hardware;p.input=arg;p.requirePixels=s["hardware"]!=arg;return p;
+    };
     driver.commands["filter"]=[this](const QString &arg,const State &s){
         check(arg.size()<=c.filter->maxLength() && !arg.contains('\n') && !arg.contains('\r'),"无效的单行过滤条件");
         auto p=action("filter",arg.isEmpty()?"清空过滤框":"输入 Filter 条件",{{"filter",arg},{"valid",true}},{});
@@ -92,17 +125,22 @@ void ScopeAgent::bindFilters(){
     auto combo=[this](QString key,QComboBox *box){
         driver.controls[key]=box;
         driver.commands[key]=[=](QString value,const State &s){
-            const int idx=key=="mode"?(value=="raw"?0:value=="idle"?1:-1):
+            const int idx=key=="mode"?(value=="raw"?0:value=="filter"?1:-1):
+                key=="preset"?box->findData(value,Qt::UserRole+1):
                 value=="*"?0:box->findText(value,Qt::MatchFixedString);
             check(idx>=0,"无效的下拉选项");
             QJsonValue expected=idx?box->itemText(idx):QString("*");
-            if(key=="mode") expected=value;
+            if(key=="mode" || key=="preset")expected=value;
+            if(key=="preset")check(idle(s) && c.mode->currentIndex()==1,"需要空闲的 FILTER 模式");
             if(key=="addr" || key=="ep")expected=idx-1;
-            auto p=action(key,"选择 "+box->itemText(idx),{{key,expected}},[=]{box->setCurrentIndex(idx);});
+            auto p=action(key,"选择 "+box->itemText(idx),{{key,expected}},[=]{
+                box->setCurrentIndex(idx);
+                if(key=="preset")box->activated(idx);
+            });
             p.settled=filtered;p.requirePixels=expected!=s[key];return p;
         };
     };
-    combo("mode",c.mode);combo("pid",c.pid);combo("addr",c.address);combo("ep",c.endpoint);
+    combo("mode",c.mode);combo("preset",c.presets);combo("pid",c.pid);combo("addr",c.address);combo("ep",c.endpoint);
 }
 void ScopeAgent::bindCapture(){
     driver.commands["duration"]=[this](QString value,const State &s){
@@ -132,6 +170,44 @@ void ScopeAgent::bindCapture(){
     };
 }
 void ScopeAgent::bindNavigation(){
+    driver.controls["streams"]=c.streams;driver.controls["stream"]=c.stream;
+    driver.controls["warnings"]=c.warnings;driver.controls["events"]=c.events->viewport();
+    driver.controls["locate"]=c.locate;
+    driver.controls["trigger"]=c.trigger;
+    driver.commands["trigger"]=[this](QString,const State &s){
+        check(idle(s) && s["ok"].toBool() && s["triggerRule"].toInt()>0 && s["triggerSeq"]!="0","当前归档没有硬件触发");
+        auto p=action("trigger","定位首次触发",{{"seq",s["triggerSeq"]}},[this]{c.trigger->click();});
+        p.settled=filtered;return p;
+    };
+    for(QString name:{"streams","warnings"}){
+        QAbstractButton *box=name=="streams"?static_cast<QAbstractButton*>(c.streams):c.warnings;
+        driver.commands[name]=[=](QString value,const State &){
+            check(value=="on" || value=="off","需要 on 或 off");
+            bool on=value=="on";
+            return action(name,box->text(),{{name,on}},[=]{if(box->isChecked()!=on)box->click();});
+        };
+    }
+    for(QString name:{"stream","metric"}){
+        auto box=name=="stream"?c.stream:c.metric;
+        driver.controls[name]=box;
+        driver.commands[name]=[=](QString value,const State &){
+            int n=value.toInt();
+            check(n>0 && n<=box->count(),"选项编号越界");
+            return action(name,"选择 "+box->itemText(n-1),{{name,n}},[=]{box->setCurrentIndex(n-1);});
+        };
+    }
+    driver.commands["event"]=[this](QString value,const State &s){
+        int n=value.toInt();
+        check(idle(s) && n>0 && n<=c.events->model()->rowCount(),"事件行不可用");
+        return action("events","查看等时事件 "+value,{{"eventRow",n}},[=]{c.events->selectRow(n-1);});
+    };
+    driver.commands["locate"]=[this](QString,const State &s){
+        check(idle(s) && s.contains("eventSeq"),"请先选中事件");
+        auto p=action("locate","定位原始包",{{"streams",false},{"seq",s["eventSeq"]}},[=]{
+            check(state()["eventSeq"]==s["eventSeq"],"已更改事件");c.locate->click();
+        });
+        p.resultTarget="packets";p.settled=ready;return p;
+    };
     driver.commands["open"]=[this](QString arg,const State &s){
         QString f=QDir::fromNativeSeparators(arg);
         check(idle(s) && QDir::isAbsolutePath(f) && !f.startsWith("//") &&

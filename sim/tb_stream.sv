@@ -5,10 +5,11 @@ module tb_stream;
  reg [2:0] command=0;
  wire [31:0] dropped;
  wire [63:0] observed,filtered,out_data;
- wire running,source_ready,idle_selected,source_failed,out_valid;
+ wire running,source_ready,filter_selected,source_failed,out_valid;
  reg [15:0] random_bits=16'h39a3;
  wire out_ready=random_bits[0] && !random_bits[1];
- capture_stream dut(.*);
+ capture_stream dut(.watch_cfg(1536'd0),.generation(32'd0),.external_pin(1'b0),
+   .acknowledged(),.applied(),.watch_status(),.pulse(),.pulse_enable(),.cfg(523'd3),.*);
  always #5 clk=~clk;
  always #8 pclk=~pclk;
  integer packets=0,terminals=0,words=0;
@@ -37,7 +38,7 @@ module tb_stream;
    command=2;wait(terminals==1 && !running);
    if(packets<7 || packets!=observed || dropped || filtered) $fatal(1,"test accounting");
    @(negedge clk);command=4;
-   wait(idle_selected);command=5;
+   wait(filter_selected);command=5;
    wait(running);repeat(40) @(negedge pclk);
    packets=0;
    repeat(28) begin
@@ -50,7 +51,7 @@ module tb_stream;
    wait(terminals==2 && !running);
    repeat(40) @(negedge clk);
    if(packets!=28 || observed!=28 || dropped || filtered) $fatal(1,"idle accounting");
-   command=0;wait(!idle_selected);
+   command=0;wait(!filter_selected);
    $display("STREAM PASS: %d words, coherent mode switch and alternate sink",words);
    $finish;
  end

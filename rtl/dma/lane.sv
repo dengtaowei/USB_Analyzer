@@ -1,6 +1,10 @@
 module dma_lane (
  input wire clk,resetn,pclk,release_n,listen,dir,nxt,input wire [7:0] din,
  input wire [2:0] command,input wire [31:0] consumed,
+ input wire [522:0] cfg,
+ input wire [1535:0] watch_cfg,input wire [31:0] generation,
+ input wire external_pin,output wire pulse,pulse_enable,
+ output wire [31:0] acknowledged,applied,output wire [511:0] watch_status,
  output wire [31:0] produced,finished,status,dropped,
  output wire [63:0] observed,filtered,
  output wire [31:0] awaddr,output wire awvalid,input wire awready,
@@ -8,12 +12,14 @@ module dma_lane (
  input wire bvalid,input wire [1:0] bresp,output wire bready
 );
  wire [63:0] head;
- wire valid,pop,blocked,fault,running,source_ready,idle_selected,source_failed;
+ wire valid,pop,blocked,fault,running,source_ready,filter_selected,source_failed;
  capture_stream records(.clk(clk),.resetn(resetn),.pclk(pclk),.release_n(release_n),
-   .listen(listen),.dir(dir),.nxt(nxt),.din(din),.command(command),
+   .generation(generation),.watch_cfg(watch_cfg),.acknowledged(acknowledged),.applied(applied),.watch_status(watch_status),
+   .external_pin(external_pin),.pulse(pulse),.pulse_enable(pulse_enable),
+   .listen(listen),.dir(dir),.nxt(nxt),.din(din),.command(command),.cfg(cfg),
    .observed(observed),.filtered(filtered),.dropped(dropped),.running(running),
-   .source_ready(source_ready),.idle_selected(idle_selected),.source_failed(source_failed),
+   .source_ready(source_ready),.filter_selected(filter_selected),.source_failed(source_failed),
    .out_data(head),.out_valid(valid),.out_ready(pop));
- assign status={26'd0,source_failed,idle_selected,blocked,fault || source_failed,source_ready,running};
+ assign status={26'd0,source_failed,filter_selected,blocked,fault || source_failed,source_ready,running};
  hp_writer writer(.empty(!valid),.*);
 endmodule

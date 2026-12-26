@@ -1,0 +1,16 @@
+{
+  "in_nak": true,
+  "ping_nak": true,
+  "rules": [
+    {
+      "action": "slice",
+      "direction": "in",
+      "endpoints": [
+        1
+      ],
+      "min_payload": 64,
+      "mask": 16384,
+      "value": 0
+    }
+  ]
+}

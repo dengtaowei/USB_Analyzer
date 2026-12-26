@@ -69,11 +69,14 @@ class Window:
                 raise ValueError("Cannot stop a manual capture")
             guard = {k: s[k] for k in ("busy", "file", "filter", "mode", "pid",
                                       "addr", "ep", "errorsOnly", "hideSof", "duration")}
+            if "hardware" in s:
+                guard["hardware"] = s["hardware"]
             # Row preview pauses auto-follow before Qt rechecks the guard.
             if op != "row":
                 guard["follow"] = s["follow"]
             if not s["busy"]:
-                guard.update({k: s[k] for k in ("page", "matches", "row", "seq") if k in s})
+                guard.update({k: s[k] for k in ("page", "matches", "row", "seq", "streams",
+                                                "stream", "metric", "warnings", "eventRow", "eventSeq") if k in s})
             request = dict(op=op, value=args.get("value", ""), guard=guard,
                            expect=args.get("expect", {}), frames=True)
         else:

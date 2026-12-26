@@ -5,10 +5,15 @@
 // Explicit view ports. No decoder, archive, USB, or private window access.
 struct ScopeControls {
     QPushButton *start,*stop,*open,*reset,*previous,*next,*toggle,*report;
-    QComboBox *mode,*pid,*address,*endpoint;
+    QPushButton *streams,*locate,*trigger,*editor,*applyEvent,*stats;
+    QComboBox *event;
+    QComboBox *stream,*metric;
+    QCheckBox *warnings;
+    QTableView *events;
+    QComboBox *mode,*presets,*pid,*address,*endpoint;
     QSpinBox *duration;
     QCheckBox *hideSof,*errors,*follow;
-    QLineEdit *filter;
+    QLineEdit *filter,*hardware;
     QTableView *packets;
     QTextBrowser *details,*bytes;
     QLabel *banner,*matchLabel;

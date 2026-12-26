@@ -1,6 +1,7 @@
 """UBA1/UBA2 little-endian transport framing. Use equally for files and ordered streams."""
 import struct
 import zlib
+from .pairs import expand_pair, pack_pair
 from ..model import Capture, Packet, Notice, SPEEDS, FilteredSpan
 
 HEADER = struct.Struct("<4sHHQQQIIQQII")
@@ -23,6 +24,8 @@ def validate_span(seq, ticks, span):
 
 def _encode(obj, version):
     if isinstance(obj, Packet):
+        if obj.original:
+            raise ValueError("a sliced response needs its original token in a compact pair")
         if not obj.raw or obj.speed not in SPEEDS.values():
             raise ValueError("invalid packet")
         body, kind, speed, flags = obj.raw, 0, obj.speed, int(obj.rx_error)
@@ -43,6 +46,24 @@ def _encode(obj, version):
     return RECORD.pack(obj.ticks, obj.seq, kind, speed, flags, len(body), 0) + body + bytes(-len(body) % 8)
 
 
+def _entries(capture, version):
+    previous = None
+    for item in capture.records:
+        if isinstance(item, Packet) and (item.original or item.packed_nak):
+            if not isinstance(previous, Packet) or version != 2 or capture.hz != 60000000:
+                raise ValueError("compact pairs require an adjacent token and UBA2")
+            body = pack_pair(previous, item)
+            head = RECORD.pack(previous.ticks, previous.seq, 7, 0, 0, len(body), 0)
+            yield previous.seq, head+body+bytes(-len(body) % 8)
+            previous = None
+        else:
+            if previous is not None:
+                yield previous.seq, _encode(previous, version)
+            previous = item
+    if previous is not None:
+        yield previous.seq, _encode(previous, version)
+
+
 def blocks(capture, version=None):
     if version is None:
         version = capture.version
@@ -59,16 +80,15 @@ def blocks(capture, version=None):
                         len(buf), count, first, last, flags, 0)[:-4]
         return h + struct.pack("<I", zlib.crc32(buf, zlib.crc32(h))) + buf
 
-    for item in capture.records:
-        record = _encode(item, version)
+    for seq, record in _entries(capture, version):
         if len(buf) + len(record) + HEADER.size > BLOCK_SIZE:
             yield seal(0)
             index += 1
             count = 0
             buf.clear()
         if not count:
-            first = item.seq
-        last = item.seq
+            first = seq
+        last = seq
         buf.extend(record)
         count += 1
     yield seal(LAST)
@@ -94,7 +114,7 @@ def decode_block(h, buf):
         raise ValueError("unsupported UBA header")
     if zlib.crc32(buf, zlib.crc32(h[:-4])) != crc:
         raise ValueError("block %d CRC mismatch" % index)
-    records, pos = [], 0
+    records, pos, entries, end_seq = [], 0, 0, 0
     while pos < len(buf):
         if len(buf) - pos < RECORD.size:
             raise ValueError("short record header")
@@ -102,10 +122,16 @@ def decode_block(h, buf):
         pos += RECORD.size
         end = pos + n
         padded = end + (-n % 8)
-        if padded > len(buf) or any(buf[end:padded]) or aux or kind >= len(EVENTS):
+        if padded > len(buf) or any(buf[end:padded]) or aux or kind > 7:
             raise ValueError("invalid record")
         data = buf[pos:end]
-        if not kind:
+        end_seq = seq
+        entries += 1
+        if kind == 7:
+            if version != 2 or speed or f or hz != 60000000:
+                raise ValueError("bad compact pair flags")
+            records.extend(expand_pair(seq, tick, data))
+        elif not kind:
             if not n or speed not in SPEEDS.values() or f & ~1:
                 raise ValueError("bad packet record")
             records.append(Packet(seq, tick, data, speed, bool(f)))
@@ -123,7 +149,7 @@ def decode_block(h, buf):
                 detail = data.decode("utf-8")
             records.append(Notice(seq, tick, EVENTS[kind], detail))
         pos = padded
-    if count != len(records) or (count and (records[0].seq, records[-1].seq) != (first, last)):
+    if count != entries or (count and (records[0].seq, end_seq) != (first, last)):
         raise ValueError("record directory mismatch")
     if not count and (not flags or first or last):
         raise ValueError("invalid empty block")

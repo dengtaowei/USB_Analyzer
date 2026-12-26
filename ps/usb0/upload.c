@@ -84,7 +84,7 @@ static int send_piece(void *sink, const uint8_t *p, size_t n)
 
 struct reply { char tag[4]; uint32_t error; uint64_t bytes; } PACKED;
 #ifdef UBA_DMA
-struct live_sink { struct uba_tx tx; int fd, idle, commands; };
+struct live_sink { struct uba_tx tx; int fd, v2, commands; };
 
 /* Only this child reads FunctionFS OUT. Preserve USB request boundaries even
  * while the parent is producing a continuous, ordered stream on IN. */
@@ -104,16 +104,18 @@ static void commands(int source, int channel)
     }
 }
 
-static int stop_requested(void *ctx, uint64_t run)
+static int stop_requested(void *ctx, uint64_t run,struct uba_request *edit)
 {
     int fd=((struct live_sink *)ctx)->commands;
     uint8_t b[512];
     ssize_t n=recv(fd,b,sizeof(b),MSG_PEEK|MSG_DONTWAIT);
     if (n<0) return errno==EAGAIN || errno==EINTR ? 0 : -errno;
     if (!n) return -EPIPE;
-    if (n!=16 || memcmp(b,"STOP",4)) return 0;
-    if (recv(fd,b,sizeof(b),MSG_DONTWAIT)!=16) return -EIO;
-    return !memcmp(b+4,"\0\0\0\0",4) && !memcmp(b+8,&run,8);
+    struct uba_request req;
+    enum uba_op op=uba_decode_command(b,(size_t)n,&req);
+    if (recv(fd,b,sizeof(b),MSG_DONTWAIT)!=n) return -EIO;
+    if (op==UBA_UPDATE && req.run==run) {*edit=req;return UBA_REQUEST_EDIT;}
+    return op==UBA_STOP && !req.ms && req.run==run;
 }
 static int send_block(void *ctx, const uint8_t *block, size_t size)
 {
@@ -121,25 +123,21 @@ static int send_block(void *ctx, const uint8_t *block, size_t size)
     int rc = size ? uba_begin(&out->tx, block, size) : 0;
     if (rc) return rc;
     struct reply hdr = {"BLK1",0,size};
-    if (out->idle) hdr.tag[3]='2';
+    if (out->v2) hdr.tag[3]='2';
     rc = send_piece(&out->fd, (const uint8_t *)&hdr, sizeof(hdr));
     if (rc != (int)sizeof(hdr)) return rc < 0 ? rc : -EIO;
     if (!size) return 0;
     do rc = uba_pump(&out->tx, send_piece, &out->fd); while (!rc);
     return rc < 0 ? rc : 0;
 }
-static void live_request(const uint8_t *request, int fd, int channel)
+static void live_request(const struct uba_request *req, int fd, int channel)
 {
-    uint32_t ms;
-    uint64_t run;
-    memcpy(&ms, request+4, 4);
-    memcpy(&run, request+8, 8);
-    int profile=request[3]=='2'?UBA_IDLE:request[0]=='T'?UBA_TEST:UBA_RAW;
-    struct live_sink out = {.fd=fd, .idle=profile==UBA_IDLE, .commands=channel};
-    int rc=uba_live(run,ms,profile,send_block,&out,stop_requested);
+    struct live_sink out={.fd=fd, .commands=channel,
+        .v2=uba_capture_format(req->profile)!=UBA_FORMAT_RAW};
+    int rc=uba_live_request(req,send_block,&out,stop_requested);
     if (rc<0 && rc!=-ETIMEDOUT && rc!=-ESHUTDOWN) {
         struct reply error={"BLK1",(uint32_t)-rc,0};
-        if (out.idle) error.tag[3]='2';
+        if (out.v2) error.tag[3]='2';
         send_piece(&fd,(const uint8_t *)&error,sizeof(error));
     }
     if (rc) fprintf(stderr,"record: %s\n",strerror(-rc));
@@ -253,15 +251,15 @@ int main(int argc, char **argv)
         if (!n && test) return 0;
 #ifdef UBA_DMA
         if (!n) return 2;
-        if (!test && n==16 && !memcmp(request,"CAP2",4)) {
-            // Firmware advertises the command. REC2 additionally verifies PL IDL1.
-            struct reply caps={"CAP2",0,3}; /* IDLE | STOP */
+        struct uba_request req;
+        enum uba_op op=test ? UBA_UNKNOWN : uba_decode_command(request,(size_t)n,&req);
+        if (op==UBA_QUERY) {
+            struct reply caps={"CAP2",0,UBA_CAPS};
             send_piece(&sink,(const uint8_t *)&caps,sizeof(caps));
             continue;
         }
-        if (!test && n==16 && (!memcmp(request,"REC1",4) ||
-                !memcmp(request,"REC2",4) || !memcmp(request,"TST1",4))) {
-            live_request(request,sink,source);
+        if (op==UBA_START) {
+            live_request(&req,sink,source);
             continue;
         }
 #endif

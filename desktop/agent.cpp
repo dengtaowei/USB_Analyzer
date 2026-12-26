@@ -136,7 +136,8 @@ void Agent::finish(QString error){
         failures+=mismatches(after.state,plan.expected);
         failures+=mismatches(after.state,request["expect"].toObject());
     }
-    auto visual=compare(step->before,after,plan.target,plan.requirePixels && error.isEmpty(),failures);
+    auto visibleTarget=plan.resultTarget.isEmpty() || !error.isEmpty()?plan.target:plan.resultTarget;
+    auto visual=compare(step->before,after,visibleTarget,plan.requirePixels && error.isEmpty(),failures);
     const auto first=step->before.png(),last=after.png();
     QJsonObject trace{{"id",step->name},{"op",op},{"label",label},{"ms",int(step->clock.elapsed())},
         {"before",step->before.state},{"after",after.state},{"visual",visual},

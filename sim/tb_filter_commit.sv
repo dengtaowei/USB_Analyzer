@@ -1,6 +1,6 @@
 // ULPI -> encoder -> packet commit under irregular FIFO stalls.
 // Export the actual HP-page word stream for the PS decoder tests.
-module tb_idle_commit;
+module tb_filter_commit;
     bit clk=0,resetn=0,run=0,dir=0,nxt=0,stall=0;
     bit [7:0] din;
     wire [63:0] seen,enc,word,folded;
@@ -9,10 +9,11 @@ module tb_idle_commit;
     reg [15:0] noise=16'hf821;
     wire full=stall || noise[2:0]==0 || noise[6:4]==7;
     integer output_fd, pos=0, terminals=0, spans=0;
-    stream_encoder #(.FLUSH_BITS(14)) source(.clk(clk),.resetn(resetn),
+    stream_encoder #(.FLUSH_BITS(14)) source(.rules(512'd0),.clk(clk),.resetn(resetn),
         .run(run),.test_mode(1'b0),.listen(1'b1),.dir(dir),.nxt(nxt),.din(din),
         .full(slot_full),.push(valid),.word(enc),.active(active),.dropped(dropped),.observed(seen));
-    idle_commit gate(.clk(clk),.resetn(resetn),.active(active),.in_push(valid),
+    filter_commit gate(.payload_hits(4'd0),.cfg(523'd3),.crc_ok(1'b0),.payload_end(112'd0),
+        .clk(clk),.resetn(resetn),.active(active),.in_push(valid),
         .in_word(enc),.in_full(slot_full),.full(full),.push(push),.word(word),
         .busy(busy),.filtered(folded),.oversize(over));
     always #5 clk=!clk;
@@ -100,7 +101,7 @@ module tb_idle_commit;
         if(seen!=6 || folded!=3 || dropped!=0 || over!=0 || terminals!=2)
             $fatal(1,"restart or terminal interval");
         $fclose(output_fd);
-        $display("IDLE COMMIT PASS");
+        $display("FILTER COMMIT PASS");
         $finish;
     end
 endmodule

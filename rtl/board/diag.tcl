@@ -18,9 +18,11 @@ read_verilog -sv $here/cdc_snapshot.sv
 set options {}
 if {$dma} {
  set_property XPM_LIBRARIES {XPM_FIFO XPM_MEMORY XPM_CDC} [current_project]
- read_verilog -sv [list $here/../frontend/ulpi_rx.sv $d/packet_encoder.sv $d/stream_encoder.sv $d/source_guard.sv $d/capture_stream.sv $d/hp_writer.sv $d/lane.sv $here/../filter/hs_idle_policy.sv $here/../filter/idle_commit.sv]
+ read_verilog -sv [list $here/../filter/uba_contract.sv $here/../filter/watch_events.sv $here/../filter/watch_step.sv $here/../filter/watch_engine.sv]
+ read_verilog -sv [list $here/../frontend/ulpi_rx.sv $d/packet_encoder.sv $here/../filter/payload_probe.sv $here/../filter/usb_data_evidence.sv $d/stream_encoder.sv $d/source_guard.sv $d/watch_commit.sv $d/capture_stream.sv $d/hp_writer.sv $d/lane.sv $here/../filter/hs_idle_policy.sv $here/../filter/data_rules.sv $here/../filter/transaction_match.sv $here/../filter/capture_policy.sv $here/../filter/filter_commit.sv]
  set options [list -verilog_define UBA_DMA -include_dirs $d]
 }
+if {$dma} {read_xdc $here/watch.xdc}
 read_xdc $here/lab.xdc
 read_xdc $here/ULPI.xdc
 read_xdc $here/timing.xdc
@@ -30,6 +32,14 @@ opt_design
 place_design
 phys_opt_design
 route_design
+# The packet RAM address path is placement-sensitive. Give routed setup
+# violations a physical optimization pass, then enforce both original checks.
+if {$dma} {
+ set path [get_timing_paths -delay_type max -max_paths 1]
+ if {[llength $path] && [get_property SLACK $path] < 0} {
+  phys_opt_design -directive AggressiveExplore
+ }
+}
 report_timing_summary -file timing.rpt
 report_drc -file drc.rpt
 report_cdc -details -file cdc.rpt

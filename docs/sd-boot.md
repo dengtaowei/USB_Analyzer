@@ -1,6 +1,6 @@
 # 领航者 Zynq-7020 从 SD 启动分析仪
 
-适用 V3.9 底板、J4 USB3300 直通模块、PS USB0 上传和 IDL1 位流。该镜像启动后自动初始化高速监听，等待电脑发起录制。采集文件写到电脑，SD 卡只负责启动。无需 JTAG 下载，无需登录后手动设置 PHY。
+适用 V3.9 底板、J4 USB3300 直通模块、PS USB0 上传和 FILTER 位流。该镜像启动后自动初始化高速监听，等待电脑发起录制。采集文件写到电脑，SD 卡只负责启动。无需 JTAG 下载，无需登录后手动设置 PHY。
 
 ## 日常启动和抓包
 
@@ -10,22 +10,25 @@
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
-python -m usbana record build/sd301.uba --run 301 --ms 60000 --profile idle --rules examples/rules.json --out build/sd301-view
+python -m usbana record build/sd301.uba --run 301 --ms 60000 --preset idle --rules examples/rules.json --out build/sd301-view
 ```
 
 `idle` 会汇总稳定的 SOF 和重复的 LPM NYET。若需逐包分析这些流量，改用 `--profile raw`。每次使用新的文件名、运行号和输出目录。请等当前命令完成并退出再开始下一次，RAW 会在采集结束后回读校验文件，期间仍占用 WinUSB。
 
 重启或断电前，等录制完成，从被测主机安全弹出并拔下外设，再断开模块 Mini-B。底板 Type-C 可保留。请勿带电改动跳帽。
 
-## Qt 手动停止版
+## 事件版
 
-启动步骤相同。使用 [USB Scope](../desktop/README.md) 可在时限前停止并保存。板端 CAP2 返回 3，分别表示 IDLE 和 STOP 可用。停止时需要等待板端排空 DMA 并返回 LAST，停止期间请保持 USB0 连接。
+PL 与 PS 使用 EVT2，更新时必须配套使用同一次构建的 BOOT.BIN 与 image.ub。此版本已通过 SD 启动、枚举触发、热更新、端点统计、DMA 回绕和手动停止的实板验证。CAP2 返回 0x32，包含 STOP、FILTER 和事件扩展。启用统计时可以关闭普通包上传。查看[事件操作和实测范围](watch.md)。
 
-2026-12-26 仅更新 SD 上的 `image.ub` 并读回核对，SHA-256 为 `7219d28515e17ff3993287c220d2c4945cea19337641fdb582d875e431f96182`。此次沿用原内核、设备树和启动脚本，给现有 initramfs 追加包含新上传服务的压缩 cpio。重新构建整个 PS 时使用更新后的 upload.c、uba_live.c、uba_live.h 和原有的 DMA 构建、SD 覆盖流程即可。
+## 基础 FILTER 版 SD 启动验证
 
-实板重启记录见本地 `build/qt/boot.log`。U-Boot 从 mmc0 找到 boot.scr，FIT 的内核、设备树和 initramfs 哈希均通过。Linux 报告 SD 卡切换高速模式失败，随后仍识别到 29.1 GiB SDHC，PS USB0 单独枚举为 high-speed。RAW 定时、IDLE 提前停止、错误运行号忽略和停止后重新录制均已验证。
+2026-12-26 更新启动分区中的 `BOOT.BIN` 和 `image.ub`，保留内容相同的 `boot.scr`。卸载后只读重挂，三个文件的 SHA-256 与本机构建一致。Linux 重启后，USB3300 报告 `0x00488801`，ID 为 `0x00040424`。PS USB0 返回 CAP2 = 0x12，bit1 支持 STOP，bit4 支持 FILTER。可用 [USB Scope](../desktop/README.md) 在时限前停止。请保持连接，等待排空 DMA 并校验 LAST。
 
-## 初版 SD 卡验证
+- 内部源 500 ms 采集 117,013 包，J4 空载的空闲汇总预设正常结束。
+- C270 枚举实测见 [FILTER 验证](filter.md)。自检与枚举均无已知丢包。验证采用软件重启，未做断电冷启动。
+
+## 早期 SD 卡测试记录
 
 - 启动分区中的 `BOOT.BIN`、`boot.scr`、`image.ub` 均已读回并通过 SHA-256 比对。新 FSBL 使用 PS USB0 和 HP0 配置。镜像中的 [启动服务](../ps/usb0/sd-listen) 先检查位流、时钟和 DMA 状态，随后配置 USB3300。由 [SD 覆盖脚本](../ps/usb0/sd-overlay.sh) 装入启动服务并跳过启动分区的自动挂载。
 - 测试主机中途重启，串口历史未保留完整 U-Boot 输出。重新连接后，Zynq 启动模式寄存器 `0xF800025C` 读值为 `0x5`，对应 SD。启动日志显示专用服务运行，USB3300 状态为 `0x00488801`，ID 为 `0x00040424`，PS USB0 在 Windows 枚举为 high-speed。未用 JTAG 加载。卡分区未挂载。
@@ -34,11 +37,11 @@ python -m usbana record build/sd301.uba --run 301 --ms 60000 --profile idle --ru
 | 运行号 | 测试 | 结果 |
 |---|---|---|
 | 260、261 | 内部自检、J4 空载 | 自检 117,060 包，空载 0 包 |
-| 262 | 60 秒 IDLE，含 480 Mb/s U 盘枚举 | 总计 678,844 包，保留 20,144 包，汇总 658,700 包。13 个 SETUP，10 次 GET_DESCRIPTOR |
+| 262 | 60 秒 空闲汇总，含 480 Mb/s U 盘枚举 | 总计 678,844 包，保留 20,144 包，汇总 658,700 包。13 个 SETUP，10 次 GET_DESCRIPTOR |
 | 263 | 3 秒 RAW | 保留 40,569 包 |
 | 264 | 主机发起 60 次只读 GET_DESCRIPTOR | 请求顺序、长度、响应数据、数据 ACK 和状态 ACK 全部匹配，见 `report264/matched.csv` |
 | 265 | 19 秒内部自检 | 4,454,018 包，DMA 生产 19,572 页，跨过 16,384 页环形缓冲边界 |
-| 267 | 自检结束后切回 J4 IDLE | 共 16,230 包，保留 19 包，汇总 16,211 包 |
+| 267 | 自检结束后切回 J4 空闲汇总 | 共 16,230 包，保留 19 包，汇总 16,211 包 |
 
 首次重连时 Windows 短暂未发现设备，待主机和板卡重新启动完毕后恢复。第 266 次尝试与 265 的文件校验重叠，WinUSB 拒绝第二个访问，未启动板端 DMA。等校验完成后用 267 验证成功。
 

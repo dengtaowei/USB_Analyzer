@@ -1,11 +1,14 @@
 #include "scope.h"
+#include "hardware.h"
+#include "watcheditor.h"
 #include "scopeagent.h"
 #include "packetview.h"
+#include "iso/view.h"
 #include "session.h"
-#include "transport.h"
+#include "services.h"
 #include "filter.h"
 #include <QtWidgets>
-#include <QtEndian>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -35,12 +38,24 @@ QHBoxLayout *bar(QVBoxLayout *column,QString name,int x,int y){
     return line;
 }
 class Scope final:public QMainWindow {
+    const Services services;
     PacketTable model;
     QTableView *table=new QTableView;
     Timeline *graph=new Timeline(&model);
+    QPushButton *isoToggle=button("等时分析");
+    StreamView *streams=new StreamView;
+    std::shared_ptr<iso::Analyzer> streamAnalyzer;
+    iso::Snapshot streamData;
     QComboBox *mode=new QComboBox,*pid=new QComboBox,*addr=new QComboBox,*ep=new QComboBox;
     QSpinBox *duration=new QSpinBox;
     QLineEdit *expr=new QLineEdit;
+    QLineEdit *hardware=new QLineEdit;
+    QComboBox *presets=new QComboBox;
+    QPushButton *jumpTrigger=new QPushButton;
+    QPushButton *edit=button("编辑事件"),*statView=button("端点统计");
+    WatchEditor *editor=new WatchEditor;
+    QTableWidget *statTable=new QTableWidget;
+    void showSnapshots();
     QCheckBox *hide=new QCheckBox("隐藏 SOF"),*onlyBad=new QCheckBox("仅异常"),*follow=new QCheckBox("跟随");
     QPushButton *go=button("▶  开始采集","go"),*stop=button("■  停止","stop"),*open=button("打开归档"),
         *save=button("导出 PCAPNG"),*folder=button("保存位置"),*prev=button("‹"),*next=button("›"),
@@ -73,14 +88,15 @@ class Scope final:public QMainWindow {
     void updateTable(bool reset=false);
     void select(int row);
     void changePage(int offset);
+    void reveal(u64 seq);
     void tick();
     void savePcap();
     void start();
-    void launch(const Job &job);
+    void launch(const Job &job,const QVector<iso::Format> &preset={});
     void message(QString s,bool error=false);
     void help();
 public:
-    explicit Scope(){
+    explicit Scope(Services config):services(std::move(config)){
         setWindowTitle("USB Scope   ·   USB 2.0 协议分析仪");
         setWindowIcon(pulseIcon());setMinimumSize(1150,710);resize(1470,885);
         auto area=QGuiApplication::primaryScreen()->availableGeometry();
@@ -90,7 +106,7 @@ public:
         message("已就绪，连接分析仪后开始采集，或打开 .uba 文件");
         setAcceptDrops(true);
     }
-    void load(const QString &name){if(!busy) launch({QFileInfo(name).absoluteFilePath(),0,false});}
+    void load(const QString &name){if(!busy && !edit->isChecked()) launch({QFileInfo(name).absoluteFilePath()});}
     void enableAgent(){agentToggle->setChecked(true);}
     void preview(const QString &name){
         auto t=new QTimer(this);
@@ -129,13 +145,77 @@ void Scope::layoutUi(){
     head->addSpacing(8);head->addWidget(report);head->addWidget(agentToggle);
     auto body=new QVBoxLayout;body->setContentsMargins(12,11,12,8);body->setSpacing(9);column->addLayout(body,1);
     auto tools=bar(body,"toolbar",12,9);
-    mode->addItems({"RAW  原始包","IDLE  硬件过滤"});
-    mode->setToolTip("RAW 记录全量包。IDLE 由 PL 汇总稳定 SOF 和重复 LPM NYET。");
-    duration->setRange(1,3600);duration->setValue(60);duration->setSuffix(" 秒");duration->setMinimumWidth(90);
+    mode->addItems({"RAW  原始包","FILTER  硬件过滤"});
+    mode->setToolTip("RAW 全量采集。FILTER 可汇总空闲、压缩轮询，并按顺序执行最多四条保留、截短或触发规则。");
+    duration->setRange(1,CapturePolicy().maxMs()/1000);duration->setValue(60);duration->setSuffix(" 秒");duration->setMinimumWidth(90);
     tools->addWidget(go);tools->addWidget(stop);tools->addSpacing(10);
     tools->addWidget(text("模式","hint"));tools->addWidget(mode);
     tools->addWidget(text("时长上限","hint"));tools->addWidget(duration);
-    tools->addWidget(clock);tools->addStretch();tools->addWidget(folder);tools->addWidget(open);tools->addWidget(save);
+    tools->addWidget(clock);tools->addStretch();
+    isoToggle->setCheckable(true);isoToggle->setToolTip("切换数据包与等时流分析   Ctrl+I");
+    isoToggle->setShortcut(QKeySequence("Ctrl+I"));tools->addWidget(isoToggle);
+    tools->addWidget(folder);tools->addWidget(open);tools->addWidget(save);
+    auto bankRow=new QWidget;
+    auto bankBar=new QHBoxLayout(bankRow);bankBar->setContentsMargins(0,0,0,0);
+    body->addWidget(bankRow);bankRow->hide();
+    QFile catalog(":/ui/presets.json");
+    require(catalog.open(QIODevice::ReadOnly),"无法加载硬件预设");
+    for(auto item:QJsonDocument::fromJson(catalog.readAll()).array()){
+        const auto entry=item.toObject();
+        const auto data=QJsonDocument(entry["policy"].toObject()).toJson(QJsonDocument::Compact);
+        presets->addItem(entry["label"].toString(),QString::fromUtf8(data));
+        presets->setItemData(presets->count()-1,entry["id"].toString(),Qt::UserRole+1);
+    }
+    require(presets->count()>0,"硬件预设为空");
+    presets->addItem("自定义策略");
+    presets->setItemData(presets->count()-1,"custom",Qt::UserRole+1);
+    auto usePreset=[this](int i){
+        if(presets->itemData(i).isValid())hardware->setText(presets->itemData(i).toString());
+    };
+    usePreset(0);
+    connect(presets,QOverload<int>::of(&QComboBox::activated),this,usePreset);
+    hardware->setMaxLength(4096);
+    hardware->setToolTip("可单独开启压缩。规则按顺序首次匹配，offset 从载荷第 0 字节起算，mask 和 value 为 32 位小端。"
+                         "截短的中间内容无法恢复。post_ms 控制首次触发后的采集时长。");
+    bankBar->addWidget(text("硬件策略","hint"));bankBar->addWidget(presets);
+    bankBar->addWidget(hardware,1);
+    auto effect=text("","hint");bankBar->addWidget(effect);
+    edit->setCheckable(true);bankBar->addWidget(edit);editor->hide();body->addWidget(editor);
+    editor->commit=[this](QString json){hardware->setText(json);edit->setChecked(false);};
+    connect(edit,&QPushButton::toggled,this,[this](bool editing){
+        if(editing){
+            try{editor->begin(hardware->text());}
+            catch(const Failure &e){message(e.text,true);edit->setChecked(false);return;}
+        }
+        edit->setText(editing?"取消编辑":"编辑事件");
+        editor->setVisible(editing);setState();
+    });
+    auto preview=[=]{
+        int preset=presets->findData(hardware->text());
+        presets->setCurrentIndex(preset<0?presets->count()-1:preset);
+        try{
+            auto policy=CapturePolicy::fromJson(hardware->text());
+            QStringList effects;
+            if(policy.triggers())effects<<"触发";
+            if(policy.buffered())effects<<"预触发窗口";
+            if(policy.statisticsOnly())effects<<"仅统计";
+            if(policy.slices())effects<<"截短";
+            if(policy.folds())effects<<"汇总";
+            if(policy.packsNak())effects<<"NAK 压缩";
+            effect->setText(effects.isEmpty()?"完整保留":effects.join(" + "));
+            effect->setStyleSheet(policy.slices()?"color:#aa5200":"color:#16716b");
+            effect->setToolTip({});
+        }catch(const Failure &e){effect->setToolTip(e.text);effect->setText("策略无效");effect->setStyleSheet("color:#be3041");}
+    };
+    connect(hardware,&QLineEdit::textChanged,this,preview);preview();
+    connect(mode,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=](int i){
+        bankRow->setVisible(i==1);
+    });
+    statView->setCheckable(true);statView->hide();tools->addWidget(statView);
+    jumpTrigger->hide();
+    jumpTrigger->setToolTip("清除显示过滤，跳到首次触发关联的包");
+    connect(jumpTrigger,&QPushButton::clicked,this,[this]{reveal(stats.triggerSeq);});
+    tools->addWidget(jumpTrigger);
     open->setShortcut(QKeySequence::Open);save->setShortcut(QKeySequence("Ctrl+E"));
     auto met=bar(body,"metrics",18,10);
     auto metric=[=](QString label,QLabel *v){
@@ -199,7 +279,29 @@ void Scope::layoutUi(){
     panel->addWidget(inspector,1);
     split->addWidget(left);split->addWidget(right);split->setSizes({1020,365});
     split->setStretchFactor(0,1);split->setStretchFactor(1,0);
-    body->addWidget(split,1);
+    body->addWidget(split,1);body->addWidget(streams,1);streams->hide();
+    auto filterBar=filters->parentWidget();
+    body->addWidget(statTable,1);statTable->hide();
+    statTable->setColumnCount(16);
+    statTable->setHorizontalHeaderLabels({"快照 ms","设备 / 端点","包数","载荷 B","DATA","NAK","STALL","RX 错误",
+        "最短 ticks","最长 ticks","长度分布","间隔分布","周期微帧","疑似重试","Toggle 异常","估计缺期"});
+    statTable->setEditTriggers(QAbstractItemView::NoEditTriggers);statTable->setAlternatingRowColors(true);
+    statTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    statTable->setToolTip("最近 256 行。长度分箱上界为 0、8、64、192、512 B。间隔分箱上界为 7499、7500、7501、15000、60000 ticks。最后一箱包含更大的值。");
+    auto switchView=[=]{
+        bool iso=isoToggle->isChecked(),periodic=statView->isChecked();
+        split->setVisible(!iso && !periodic);filterBar->setVisible(!iso && !periodic);
+        streams->setVisible(iso);statTable->setVisible(periodic);
+        isoToggle->setText(iso?"返回数据包":"等时分析");
+        statView->setText(periodic?"返回数据包":"端点统计");
+        save->setVisible(!iso && !periodic);
+    };
+    connect(isoToggle,&QPushButton::toggled,this,[=](bool on){if(on)statView->setChecked(false);switchView();});
+    connect(statView,&QPushButton::toggled,this,[=](bool on){if(on)isoToggle->setChecked(false);switchView();});
+    streams->locate=[this](u64 seq){reveal(seq);};
+    streams->replay=[this](const QVector<iso::Format> &preset){
+        if(!busy && success)launch({current},preset);
+    };
     progress->setRange(0,100);progress->setValue(0);progress->setTextVisible(false);progress->setFixedHeight(3);
     body->addWidget(progress);
     auto foot=new QHBoxLayout;foot->setSpacing(13);foot->addWidget(state);
@@ -212,10 +314,13 @@ void Scope::layoutUi(){
 void Scope::bindAgent(){
     ScopeControls c;
     c.start=go;c.stop=stop;c.open=open;c.reset=reset;c.previous=prev;c.next=next;
-    c.mode=mode;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
-    c.filter=expr;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
+    c.mode=mode;c.presets=presets;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
+    c.filter=expr;c.hardware=hardware;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
     c.packets=table;c.details=details;c.bytes=dump;c.matchLabel=matches;
     c.toggle=agentToggle;c.banner=actionText;c.report=report;
+    c.streams=isoToggle;c.stream=streams->choose;c.warnings=streams->warnings;
+    c.editor=edit;c.event=editor->eventBox;c.applyEvent=editor->apply;c.stats=statView;
+    c.trigger=jumpTrigger;c.events=streams->table;c.locate=streams->jump;c.metric=streams->metric;
     c.session=[this]{return sessionStatus();};
     c.load=[this](const QString &file){load(file);};
     c.select=[this](int row){select(row);};
@@ -230,6 +335,7 @@ QJsonObject Scope::sessionStatus() const {
         {"live",busy && session && session->job.ms>0},{"receiving",busy && session && session->receiving.load()},
         {"last",stats.last},{"matches",model.rowCount()},{"packets",double(stats.packets)},
         {"filtered",double(stats.filtered)},{"lost",double(stats.lost)},{"errors",double(stats.errors)},
+        {"sliced",double(stats.sliced)},{"packedNak",double(stats.packedNak)},{"omitted",double(stats.omitted)},
         {"gaps",double(stats.gaps)},{"message",info->text()}
     };
     int n=table->currentIndex().row();
@@ -238,6 +344,11 @@ QJsonObject Scope::sessionStatus() const {
         j["row"]=n+1;j["seq"]=QString::number(p.seq);j["selectedPid"]=pidName(p.pid);
         j["summary"]=p.summary();j["check"]=p.status();
     }
+    j["statRows"]=double(stats.statsRows);j["statsPackets"]=double(stats.statsPackets);
+    j["watchCause"]=int(stats.watchCause);
+    j["triggerRule"]=stats.triggerRule;
+    j["triggerSeq"]=QString::number(stats.triggerSeq);
+    streams->status(j);
     return j;
 }
 
@@ -256,7 +367,10 @@ void Scope::bind(){
         if(n==Sof+1) hide->setChecked(false);
     });
     for(auto b:{hide,onlyBad})connect(b,&QCheckBox::toggled,this,schedule);
-    connect(mode,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=](int i){duration->setMaximum(i?43200:3600);});
+    connect(mode,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=](int i){
+        using Mode=CapturePolicy::Mode;
+        duration->setMaximum(CapturePolicy::maxMs(i?Mode::Filter:Mode::Raw)/1000);
+    });
     connect(table->selectionModel(),&QItemSelectionModel::currentRowChanged,this,[=]{showDetails();});
     connect(table,&QTableView::clicked,this,[this]{if(busy) follow->setChecked(false);});
     connect(table->verticalScrollBar(),&QScrollBar::sliderPressed,this,[=]{if(busy)follow->setChecked(false);});
@@ -290,18 +404,24 @@ void Scope::bind(){
 }
 void Scope::refreshDevice(){
     if(busy) return;
-    int n=deviceCount();
-    device->setText(n==1?"●  NAV7020   已连接":n?"●  多台设备":"○  未连接  ·  可离线分析");
+    int n=services.backend.count();
+    device->setText(n==1?QString("●  %1   已连接").arg(services.backend.label):n?"●  多台设备":"○  未连接  ·  可离线分析");
     device->setStyleSheet(n==1?"color:#65ead3":"color:#ffcf91");
-    go->setEnabled(n==1);
+    go->setEnabled(n==1 && !edit->isChecked());
 }
 void Scope::setState(){
-    for(auto w:{open,folder})w->setEnabled(!busy);
-    mode->setEnabled(!busy);duration->setEnabled(!busy);stop->setEnabled(busy);
+    const bool ready=!busy && !edit->isChecked();
+    edit->setEnabled(!busy);editor->setEnabled(!busy);
+    open->setEnabled(ready);folder->setEnabled(!busy);
+    mode->setEnabled(ready);duration->setEnabled(!busy);stop->setEnabled(busy);
+    presets->setEnabled(ready);hardware->setEnabled(ready);
+    statView->setVisible(!busy && success && stats.statsRows);
     if(busy)go->setEnabled(false);else refreshDevice();
     prev->setEnabled(!busy && success && currentPage>0);
     next->setEnabled(!busy && success && currentPage+1<pageCount);
     page->setText(QString("第 %1 页").arg(currentPage+1)+(pageCount?" / "+QString::number(pageCount):""));
+    jumpTrigger->setVisible(!busy && success && stats.triggerRule && stats.triggerSeq);
+    if(stats.triggerRule)jumpTrigger->setText(QString(stats.watchCause?"定位触发 S%1":"定位触发 R%1").arg(stats.triggerRule));
     save->setEnabled(!busy && success && !invalid && model.rowCount());
 }
 void Scope::message(QString s,bool error){
@@ -314,17 +434,29 @@ void Scope::message(QString s,bool error){
 void Scope::start(){
     if(busy)return;
     if(!QDir().mkpath(dir)){message("无法创建归档目录，请重新选择保存位置",true);return;}
-    auto name=QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+(mode->currentIndex()?"-idle.uba":"-raw.uba");
-    launch({QDir(dir).filePath(name),duration->value()*1000,mode->currentIndex()==1});
+    int i=mode->currentIndex();
+    auto name=QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+(i?"-filter.uba":"-raw.uba");
+    Job j{QDir(dir).filePath(name),duration->value()*1000};
+    if(i==1){
+        try{
+            j.policy=CapturePolicy::fromJson(hardware->text());
+        }
+        catch(const Failure &e){message(e.text,true);return;}
+    }
+    launch(j);
 }
-void Scope::launch(const Job &job){
+void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
+    streamData.reset();streams->display({},false);
+    statView->setChecked(false);statTable->setRowCount(0);
     current=job.path;busy=true;success=false;currentPage=pageCount=0;stats=Stats();
     path->setText(QFontMetrics(path->font()).elidedText(QFileInfo(current).fileName(),Qt::ElideMiddle,270));
     path->setToolTip(QDir::toNativeSeparators(current));
     state->setText(job.ms?"●  采集中":"正在读取");progress->setValue(0);clock->clear();
     model.replace({});showStats();updateTable(true);setState();
     message(job.ms?"自动保存至 "+dir:"校验块并建立页索引…");
-    elapsed.start();session=std::make_unique<Session>(job);
+    auto run=services.createAnalysis(preset);
+    streamAnalyzer=std::move(run.streams);
+    elapsed.start();session=std::make_unique<Session>(job,std::move(run.sinks),services.backend.open);
 }
 void Scope::tick(){
     if(!busy)return;
@@ -333,12 +465,19 @@ void Scope::tick(){
     Update u;
     if(!session->take(u)) return;
     stats=u.stats;model.hz=stats.hz?stats.hz:60000000;
+    auto snapshot=streamAnalyzer->latest();
+    if(snapshot!=streamData || u.finished){
+        streamData=std::move(snapshot);
+        streams->display(streamData,u.finished && u.error.isEmpty() && stats.last);
+    }
     progress->setValue(u.percent);
     bool reset=currentPage!=u.page;
     currentPage=u.page;
     if(reset)model.replace(std::move(u.rows));else model.add(u.rows);
+    if(stats.watchCause && stats.triggerSeq)model.highlight(stats.triggerSeq,stats.triggerRule);
     showStats();
     if(!u.finished){
+        if(!u.analysisWarnings.isEmpty())message(u.analysisWarnings.join(" · "),true);
         if(reset)setState();
         updateTable(reset);
         return;
@@ -346,10 +485,24 @@ void Scope::tick(){
     busy=false;success=u.error.isEmpty() && stats.last;
     if(success){
         pageCount=session->pages();
+        if(stats.statsRows)showSnapshots();
         state->setText(live?"已保存":"离线回放");
         message(QString("%1   ·   %2 MHz   ·   %3 MiB   ·   %4 个缺口   ·   %5")
-              .arg(stats.version==2?"IDLE":"RAW").arg(stats.hz/1e6).arg(stats.bytes/1048576.,0,'f',2)
+              .arg(stats.sliced || stats.packedNak?QString("截短 %1 · 压缩 NAK %2").arg(stats.sliced).arg(stats.packedNak):
+                   stats.version==2?"UBA2":"RAW").arg(stats.hz/1e6).arg(stats.bytes/1048576.,0,'f',2)
               .arg(stats.gaps).arg(current));
+        if(stats.watchCause || stats.statsRows || !stats.counterInfo.isEmpty()){
+            QString details;
+            if(stats.watchCause)details+=QString("S%1 %2 · tick %3    ").arg(stats.triggerRule).arg(WatchEditor::eventLabel(stats.watchCause&31)).arg(stats.triggerTick);
+            if(stats.statsRows)details+=QString("统计 %1 行 · 主动省略 %2 包    ").arg(stats.statsRows).arg(stats.statsPackets);
+            if(stats.clipped)details+="容量不足，窗口已缩短    ";
+            auto counts=stats.counterInfo.split(' ');
+            if(counts.size()==7)details+=QString("代次 %1 · 命中 %2    ").arg(counts[1],counts.mid(2,4).join(" / "));
+            auto note=stats.watchNote.split(' ');
+            if(note.size()==4)details+="标记 tick "+note[2];
+            message(details);
+        }
+        if(!u.analysisWarnings.isEmpty())message(u.analysisWarnings.join(" · "),true);
     }else{
         state->setText(u.stopped?"已取消":"未完成");
         message(u.error.isEmpty()?"已取消文件读取":u.error,true);
@@ -357,6 +510,22 @@ void Scope::tick(){
     }
     updateTable(reset);setState();
     if(closing)close();
+}
+void Scope::reveal(u64 seq){
+    if(busy || !session || !success)return;
+    statView->setChecked(false);
+    int target=session->pageFor(seq);
+    if(target!=currentPage)changePage(target-currentPage);
+    if(target!=currentPage)return;
+    follow->setChecked(false);reset->click();hide->setChecked(false);refilter();
+    int lo=0,hi=model.rowCount();
+    while(lo<hi){
+        int mid=lo+(hi-lo)/2;
+        if(model.row(mid).seq<seq)lo=mid+1;else hi=mid;
+    }
+    isoToggle->setChecked(false);
+    if(model.rowCount())select(qMin(lo,model.rowCount()-1));
+    if(lo>=model.rowCount() || model.row(lo).seq!=seq)message("该位置不含原始包，已定位到相邻记录",true);
 }
 void Scope::changePage(int offset){
     try{
@@ -395,8 +564,41 @@ void Scope::updateTable(bool reset){
     }
     graph->refresh();
 }
+void Scope::showSnapshots(){
+    statTable->setRowCount(stats.recent.size());
+    for(int i=0;i<stats.recent.size();++i){
+        const auto &row=stats.recent[i];
+        const auto &v=row.columns;
+        auto key=v[0];
+        QStringList cells{timeMs(row.tick,stats.hz),key==4096?QString("未归类"):
+            QString("%1 / EP%2 %3").arg(key&127).arg(key>>7&15).arg(key&2048?"IN":"OUT/SETUP")};
+        const bool intervals=std::any_of(v.cbegin()+15,v.cbegin()+21,[](u64 n){return n!=0;});
+        for(int j=1;j<9;++j)cells<<(j>=7 && !intervals?QString("—"):num(v[j]));
+        for(int j:{9,15}){
+            QStringList bins;
+            for(int k=j;k<j+6;++k)bins<<QString::number(v[k]);
+            cells<<bins.join(" · ");
+        }
+        if(v.size()==25){
+            bool periodic=v[21]!=0;
+            cells<<(periodic?num(v[21]):"非周期")<<(periodic?"—":num(v[22]))
+                 <<(periodic?"—":num(v[23]))<<(periodic && intervals?num(v[24]):"—");
+        }
+        for(int col=0;col<cells.size();++col)statTable->setItem(i,col,new QTableWidgetItem(cells[col]));
+    }
+    statTable->setShowGrid(false);
+    for(int j=12;j<16;++j)
+        statTable->setColumnHidden(j,std::none_of(stats.recent.cbegin(),stats.recent.cend(),
+                [](const Stats::Snapshot &r){return r.columns.size()>21;}));
+    statTable->resizeColumnsToContents();
+    for(int i=0;i<statTable->columnCount();++i)if(!statTable->isColumnHidden(i))
+        statTable->setColumnWidth(i,qMax(64,statTable->columnWidth(i)+16));
+    if(!stats.packets)statView->setChecked(true);
+}
 void Scope::showStats(){
     total->setText(num(stats.total()));kept->setText(num(stats.packets));folded->setText(num(stats.filtered));
+    kept->setToolTip(QString("已还原 NAK %1 对 · 截短 %2 个 DATA · 省略载荷 %3 B")
+        .arg(num(stats.packedNak),num(stats.sliced),num(stats.omitted)));
     lost->setText(num(stats.lost));err->setText(num(stats.errors));
     lost->setStyleSheet(stats.lost || stats.gaps?"color:#c53b49":"");
     err->setStyleSheet(stats.errors?"color:#c53b49":"");
@@ -416,7 +618,7 @@ void Scope::showDetails(){
     auto &p=model.row(i);const auto b=p.raw.constData();int n=p.raw.size();
     detailTitle->setText("包详情    #"+QString::number(p.seq));
     QString html="<div style='font-size:16px;color:"+accent(p).name()+"'><b>"+pidName(p.pid)+
-        "</b> &nbsp; "+QString::number(n)+" B &nbsp; "+(p.speed==2?"HS":p.speed==1?"FS":"")+"</div>";
+        "</b> &nbsp; "+QString::number(p.wireSize())+" B &nbsp; "+(p.speed==2?"HS":p.speed==1?"FS":"")+"</div>";
     html+="<table cellspacing='2' width='100%'>";
     auto field=[&](QString name,QString val){
         html+="<tr><td width='39%' style='color:#61768e'>"+name+"</td><td><b>"+val.toHtmlEscaped()+"</b></td></tr>";
@@ -429,7 +631,10 @@ void Scope::showDetails(){
         field("设备 / 端点",value(p.addr)+"   /   EP "+value(p.ep));
         field("关联 Token",pidName(p.token)+"    #"+QString::number(p.tokenSeq));
     }
-    if(p.data() && n>=3){
+    if(p.original){
+        field("原有效载荷",QString::number(p.payloadSize())+" B");
+        field("保留内容","首尾各 14 B · CRC16 硬件通过");
+    }else if(p.data() && n>=3){
         field("有效载荷",QString::number(n-3)+" B");
         field("CRC16","0x"+hex(qFromLittleEndian<quint16>(b+n-2),4));
     }else if(n==3 && (p.tokenPid()||p.pid==Sof || p.pid==Lpm || p.pid==Ext))
@@ -450,13 +655,15 @@ void Scope::showDetails(){
         for(int j=off;j<off+8;j++){
             if(j>=n){bytes+="   ";continue;}
             int c=quint8(b[j]);
-            bool crc=p.data() && n>=3 && j>=n-2;
+            bool crc=!p.original && p.data() && n>=3 && j>=n-2;
             auto val=hex(c,2);
             if(!j || crc) val=QString("<span style='color:%1'>%2</span>").arg(!j?"#5cf2cf":"#fac66f",val);
             bytes+=val+" ";ascii+=QChar(c>=32 && c<=126?c:46);
         }
         bytes+=" <span style='color:#8fcbff'>"+ascii.toHtmlEscaped()+"</span>\n";
     }
+    if(p.original)bytes+=QString("… 已省略 %1 B …<br>%2  %3").arg(p.omittedPayload())
+        .arg(hex(p.suffixOffset(),4),QString(p.suffix.toHex(' ')).toUpper());
     dump->setHtml(bytes+"</pre>");
 }
 void Scope::savePcap(){
@@ -477,6 +684,8 @@ void Scope::help(){
         "addr=5 len>=8       设备 5，载荷至少 8 字节\n"
         "req=GET_DESCRIPTOR       按 SETUP 请求名\n"
         "55 53 ?? 43       在原始字节中搜索，?? 匹配任意字节\n"
+        "inferred      仅由上位机推断的令牌关联，超出硬件时序范围\n"
+        "trigger       当前页首次硬件触发的令牌，跨页请点定位触发\n"
         "pid!=NAK error       排除 NAK，仅看异常\n\n"
         "len 为 DATA 载荷长度，bytes 含 PID 和 CRC。可用 seq、frame、check、hex、data 等字段。"
         "选择 SOF 时请取消隐藏 SOF。硬件已汇总的包无法逐包还原。\n\n"
@@ -487,7 +696,7 @@ int showScope(QApplication &app){
     app.setStyle("Fusion");
     QFile style(":/ui/theme.qss");
     if(style.open(QIODevice::ReadOnly)) app.setStyleSheet(QString::fromUtf8(style.readAll()));
-    Scope scope;
+    Scope scope(desktopServices());
     auto args=app.arguments();
     bool agent=args.removeAll("--agent")>0;
     if(agent || args.contains("--preview"))scope.setAttribute(Qt::WA_ShowWithoutActivating);

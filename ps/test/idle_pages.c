@@ -2,6 +2,10 @@
 #include "uba_pages.h"
 #include <stdio.h>
 #include <errno.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 static int publish(void *arg, const uint8_t *block, size_t size)
 {
@@ -10,8 +14,11 @@ static int publish(void *arg, const uint8_t *block, size_t size)
 
 int main(void)
 {
+#ifdef _WIN32
+    _setmode(_fileno(stdout),_O_BINARY);
+#endif
     struct uba_pages s;
-    if (uba_pages_init(&s,42,true,publish,stdout)) return 1;
+    if (uba_pages_init(&s,42,UBA_FORMAT_FILTER,publish,stdout)) return 1;
     for (;;) {
         uint64_t page[UBA_PAGE_BYTES/8];
         for (unsigned i=0;i<UBA_PAGE_BYTES/8;i++) {

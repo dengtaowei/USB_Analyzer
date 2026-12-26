@@ -1,0 +1,156 @@
+{
+  "capabilities": {
+    "STOP": 2,
+    "FILTER": 16,
+    "WATCH": 32
+  },
+  "layout": {
+    "FILTER_WORDS": 18,
+    "OPTIONS_WORDS": 4,
+    "STEP_WORDS": 11,
+    "STEPS": 4,
+    "EDIT_BIT": 5
+  },
+  "metadata": {
+    "WATCH": 3,
+    "NOTE": 3,
+    "WINDOW": 4,
+    "COUNTS": 6,
+    "OMIT": 2,
+    "RECFG": 3,
+    "STAT": 21
+  },
+  "events": [
+    {
+      "id": 1,
+      "name": "packet",
+      "label": "任意包"
+    },
+    {
+      "id": 2,
+      "name": "pid_error",
+      "label": "PID 错误"
+    },
+    {
+      "id": 3,
+      "name": "crc5",
+      "label": "CRC5 错误"
+    },
+    {
+      "id": 4,
+      "name": "crc16",
+      "label": "CRC16 错误"
+    },
+    {
+      "id": 5,
+      "name": "rx_error",
+      "label": "接收错误"
+    },
+    {
+      "id": 6,
+      "name": "length_error",
+      "label": "长度异常"
+    },
+    {
+      "id": 7,
+      "name": "nak",
+      "label": "NAK"
+    },
+    {
+      "id": 8,
+      "name": "stall",
+      "label": "STALL"
+    },
+    {
+      "id": 9,
+      "name": "ack",
+      "label": "ACK"
+    },
+    {
+      "id": 10,
+      "name": "nyet",
+      "label": "NYET"
+    },
+    {
+      "id": 11,
+      "name": "data",
+      "label": "数据包",
+      "payload": true
+    },
+    {
+      "id": 12,
+      "name": "token",
+      "label": "令牌"
+    },
+    {
+      "id": 13,
+      "name": "sof_error",
+      "label": "SOF 异常",
+      "bus": true
+    },
+    {
+      "id": 14,
+      "name": "response_timeout",
+      "label": "无响应"
+    },
+    {
+      "id": 15,
+      "name": "silence",
+      "label": "端点静默",
+      "payload": true
+    },
+    {
+      "id": 16,
+      "name": "bus_idle",
+      "label": "总线空闲",
+      "bus": true
+    },
+    {
+      "id": 17,
+      "name": "activity",
+      "label": "恢复活动",
+      "bus": true
+    },
+    {
+      "id": 18,
+      "name": "se0_long",
+      "label": "持续 SE0",
+      "bus": true
+    },
+    {
+      "id": 19,
+      "name": "gpio",
+      "label": "外部输入",
+      "bus": true
+    },
+    {
+      "id": 20,
+      "name": "toggle",
+      "label": "Toggle 异常",
+      "payload": true
+    },
+    {
+      "id": 21,
+      "name": "retry",
+      "label": "疑似重试",
+      "payload": true
+    },
+    {
+      "id": 22,
+      "name": "setup",
+      "label": "SETUP 数据",
+      "payload": true
+    },
+    {
+      "id": 23,
+      "name": "sof",
+      "label": "SOF",
+      "bus": true
+    },
+    {
+      "id": 24,
+      "name": "error",
+      "label": "综合错误"
+    }
+  ]
+}

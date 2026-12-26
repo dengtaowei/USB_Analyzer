@@ -1,23 +1,12 @@
 #include "session.h"
-#include "transport.h"
+#include "captureclient.h"
 #include <QtEndian>
 #include <QFile>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <algorithm>
 
 namespace uba {
-static QByteArray command(const char *tag,u32 ms=0,u64 run=0){
-    QByteArray b(tag,4); b.resize(16);
-    qToLittleEndian(ms,b.data()+4);qToLittleEndian(run,b.data()+8);
-    return b;
-}
-static u64 reply(Stream &link,const char *expected){
-    auto h=link.read(16);
-    require(h.startsWith(expected),"PS 响应与请求不一致");
-    auto err=qFromLittleEndian<u32>(h.constData()+4);
-    require(!err,QString("板端采集错误 %1，请检查 PHY 和板端状态").arg(err));
-    return qFromLittleEndian<u64>(h.constData()+8);
-}
 static QByteArray readBlock(QFile &f) {
     auto h=f.read(64);
     require(h.size()==64,"缺少完整的 UBA 结束块");
@@ -25,7 +14,9 @@ static QByteArray readBlock(QFile &f) {
     require(n<=65536-64,"块长度过大");
     return h+f.read(n);
 }
-Session::Session(Job j): job(j),worker(&Session::work,this){}
+Session::Session(Job j,Sinks sinks,StreamFactory open):
+    job(std::move(j)),observers(std::move(sinks),job.ms>0),openLink(std::move(open)),
+    worker(&Session::work,this){}
 Session::~Session(){
     stop=true;
     if(worker.joinable()) worker.join();
@@ -38,6 +29,11 @@ bool Session::take(Update &out){
     ready=false;
     return true;
 }
+int Session::pageFor(u64 seq) const {
+    auto it=std::upper_bound(marks.cbegin(),marks.cend(),seq,
+        [](u64 n,const Bookmark &m){return n<m.state.nextSequence();});
+    return qMax(0,int(it-marks.cbegin())-1);
+}
 QVector<Packet> Session::readPage(int i) const {
     require(i>=0 && i<marks.size(),"页码越界");
     QFile f(job.path);
@@ -47,18 +43,19 @@ QVector<Packet> Session::readPage(int i) const {
     QVector<Packet> data;
     while(f.pos()<end) decoder.block(readBlock(f),data);
     require(f.pos()==end && (i+1<marks.size() || decoder.s.last),"原始文件已变化");
+    if(finalStats.watchCause && finalStats.triggerSeq)
+        for(auto &p:data)if(p.seq==finalStats.triggerSeq)p.triggerRule=finalStats.triggerRule;
     return data;
 }
 
 void Session::work(){
     const bool live=job.ms>0;
     Decoder decoder;
-    bool requested=false,active=false;
-    u64 run=0;
+    bool requested=false;
     int progress=0,displayPage=0;
     QVector<Packet> fresh;
     QString failure;
-    std::unique_ptr<Stream> usb;
+    std::unique_ptr<CaptureClient> client;
     auto publish=[&](bool final){
         std::lock_guard<std::mutex> lock(guard);
         if(!ready || pending.page!=displayPage) pending.rows=std::move(fresh);
@@ -66,40 +63,36 @@ void Session::work(){
         fresh.clear();
         pending.stats=decoder.s;pending.percent=progress;pending.page=displayPage;
         pending.stopped=requested;pending.finished=final;pending.error=failure;
+        pending.analysisWarnings=observers.errors();
+        pending.analysisPeak=observers.highWater();
         ready=true;
     };
     try {
         QFile f(live?job.path+".partial":job.path);
         if(live){
             require(!QFile::exists(job.path),"目标归档已经存在");
-            usb=connectUsb();
-            usb->send(command("CAP2"));
-            auto caps=reply(*usb,"CAP2");
-            require((caps&2)!=0,"当前 PS 固件不支持手动停止，请升级 SD 卡镜像");
-            require(!job.idle || (caps&1),"当前板卡不支持 IDLE");
+            require(bool(openLink),"未配置上传通道");
+            client=std::make_unique<CaptureClient>(openLink(),job.policy);
             require(f.open(QIODevice::WriteOnly|QIODevice::NewOnly),f.errorString());
-            run=QDateTime::currentMSecsSinceEpoch();
-            usb->send(command(job.idle?"REC2":"REC1",job.ms,run));
-            active=true;
+            client->start(job.ms,QDateTime::currentMSecsSinceEpoch());
         } else require(f.open(QIODevice::ReadOnly),f.errorString());
         QElapsedTimer timer;timer.start();
-        qint64 nextUpdate=60,deadline=job.ms+15000;
+        qint64 nextUpdate=60,deadline=job.ms+15000,nextSnapshot=500;
+        QVector<Boundary> markers;
         QVector<Packet> batch;
         while(!decoder.s.last){
             QByteArray b;
             const auto pos=f.pos();
             if(live){
                 if(stop && !requested) {
-                    usb->send(command("STOP",0,run));
+                    client->stop();
                     requested=true;
                     deadline=timer.elapsed()+15000;
                 }
                 require(timer.elapsed()<=deadline,"等待采集结束超时");
-                auto n=reply(*usb,job.idle?"BLK2":"BLK1");
+                b=client->receive();
                 receiving=true;
-                if(!n) continue;
-                require(n>=64 && n<=65536,"无效的实时块长度");
-                b=usb->read(int(n));
+                if(b.isEmpty())continue;
                 progress=int(qMin<qint64>(100,100*timer.elapsed()/job.ms));
             } else {
                 if(stop) {requested=true;break;}
@@ -109,17 +102,24 @@ void Session::work(){
             // A page starts at a verified block boundary. Keep only the token
             // context and counters needed to decode each page independently.
             auto before=decoder;
-            batch.clear();
-            decoder.block(b,batch);
-            if(live){
-                require(decoder.s.run==run && decoder.s.version==(job.idle?2:1) &&
-                        decoder.s.hz==60000000,"实板归档版本或时钟不匹配");
-                if(decoder.s.last) active=false;
-                require(f.write(b)==b.size(),"写入失败，请检查磁盘空间");
+            batch.clear();markers.clear();
+            try{
+                decoder.block(b,batch,&markers);
+                if(live){
+                    client->validate(decoder.s);
+                    require(f.write(b)==b.size(),"写入失败，请检查磁盘空间");
+                }
+            }catch(...){
+                decoder=before; // never publish counters from an uncommitted block
+                throw;
             }
+            const bool snapshot=live && timer.elapsed()>=nextSnapshot;
+            observers.submit(batch,markers,decoder.s.hz,snapshot);
+            if(snapshot)nextSnapshot=timer.elapsed()+500;
             if(marks.isEmpty() || (!batch.isEmpty() &&
                (before.s.packets-marks.last().state.s.packets>=200000 ||
                 pos-marks.last().offset>=48*1024*1024))){
+                before.s.recent.clear(); // Avoid retaining the last 256 plots per page.
                 marks.append({pos,before});
                 if(live) {displayPage=marks.size()-1;fresh.clear();}
             }
@@ -137,20 +137,10 @@ void Session::work(){
         if(!requested) progress=100;
     } catch(const Failure &e) {
         failure=e.text;
-        if(active) {
-            // Leave FunctionFS synchronized if the local disk or decoder failed.
-            try{
-                if(!requested) usb->send(command("STOP",0,run));
-                QElapsedTimer wait;wait.start();
-                while(wait.elapsed()<6000){
-                    auto n=reply(*usb,job.idle?"BLK2":"BLK1");
-                    if(!n) continue;
-                    if(n<64 || n>65536 || (usb->read(int(n)).at(56)&1)) break;
-                }
-            }catch(const Failure &){}
-        }
     } catch(const std::exception &e){failure=QString::fromLocal8Bit(e.what());}
-    usb.reset();
+    finalStats=decoder.s;
+    client.reset();
+    observers.finish(failure.isEmpty() && decoder.s.last);
     publish(true);
 }
 }

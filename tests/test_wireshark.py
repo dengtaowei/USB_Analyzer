@@ -1,3 +1,4 @@
+from usbana.hardware import PRESETS, encode
 """Exercise the live pipe without requiring hardware or Wireshark."""
 import io
 import subprocess
@@ -56,7 +57,7 @@ with open(sys.argv[1], 'xb', buffering=0) as out:
             encoded = list(blocks.blocks(self.capture._replace(records=self.rows + extra)))
             self.assertGreater(len(encoded), 1)
             reply = live.REPLY.pack
-            wire = io.BytesIO(reply(b"CAP2", 0, 1) + b"".join(
+            wire = io.BytesIO(reply(b"CAP2", 0, 16) + b"".join(
                 reply(b"BLK2", 0, len(b))+b for b in encoded))
             boundary = live.REPLY.size*2 + len(encoded[0])
             def read(n):
@@ -69,7 +70,7 @@ with open(sys.argv[1], 'xb', buffering=0) as out:
                 return wire.read(n)
             link = type("Link", (), {"write": staticmethod(lambda b: len(b)),
                                      "read": staticmethod(read)})()
-            stats = live.record(link, dest, 5, 500, observer=observer, profile="idle")
+            stats = live.record(link, dest, 5, 500, observer=observer, profile="filter", bank=encode(PRESETS["idle"]))
             self.assertEqual(dest.read_bytes(), b"".join(encoded))
             self.assertEqual(observer.result, {"sent": 3+len(extra), "sof_skipped": 1})
             self.assertEqual(stats["packets"], len(extra)+4)

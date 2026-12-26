@@ -1,4 +1,4 @@
-"""Sparse one-second IDLE coverage by PL clock. No fake packets for quiet periods."""
+"""Sparse one-second FILTER coverage by PL clock. No fake packets for quiet periods."""
 import json
 
 from .model import Notice, FilteredSpan, gap_length
@@ -45,6 +45,9 @@ class Windows:
                 r["incomplete"] = True
         else:
             r["kept"] += 1
-            r["kept_bytes"] += len(item.raw)
+            r["kept_bytes"] += len(item.raw)+len(item.suffix)
+            if item.original:
+                r["sliced"] = r.get("sliced", 0)+1
+                r["omitted_payload_bytes"] = r.get("omitted_payload_bytes", 0) + item.omitted_payload
             r["errors"] += int(not event.good)
             r["sof"] += int(event.pid == "SOF" and event.good)

@@ -19,7 +19,7 @@ def simulate(vivado):
     folder = ROOT / "build" / "dma_sim"
     folder.mkdir(exist_ok=True, parents=True)
     call(vivado/"xvlog.bat", "-sv", ROOT/"rtl/frontend/ulpi_rx.sv",
-         ROOT/"rtl/dma/packet_encoder.sv", ROOT/"rtl/dma/stream_encoder.sv",
+         ROOT/"rtl/filter/payload_probe.sv", ROOT/"rtl/filter/usb_data_evidence.sv", ROOT/"rtl/dma/packet_encoder.sv", ROOT/"rtl/dma/stream_encoder.sv",
          ROOT/"rtl/dma/source_guard.sv", ROOT/"rtl/dma/hp_writer.sv",
          ROOT/"sim/tb_dma.sv", ROOT/"sim/tb_ports.sv", cwd=folder)
     call(vivado/"xelab.bat", "tb_ports", "-timescale", "1ns/1ps", "-s", "ports", cwd=folder)
@@ -37,17 +37,25 @@ def simulate(vivado):
     if "DMA PASS:" not in log or "Fatal:" in log:
         raise RuntimeError("simulation failed")
     call(vivado/"xvlog.bat", "-sv", ROOT/"rtl/filter/hs_idle_policy.sv",
-         ROOT/"rtl/filter/idle_commit.sv", ROOT/"sim/tb_idle_commit.sv", cwd=folder)
-    call(vivado/"xelab.bat", "tb_idle_commit", "-timescale", "1ns/1ps", "-s", "idle_sim", cwd=folder)
+         ROOT/"rtl/filter/data_rules.sv", ROOT/"rtl/filter/transaction_match.sv", ROOT/"rtl/filter/capture_policy.sv", ROOT/"rtl/filter/filter_commit.sv",
+         ROOT/"sim/tb_filter_commit.sv", cwd=folder)
+    call(vivado/"xelab.bat", "tb_filter_commit", "-timescale", "1ns/1ps", "-s", "filter_commit_sim", cwd=folder)
     with (folder/"idle.txt").open("wb") as f:
-        subprocess.run([str(vivado/"xsim.bat"), "idle_sim", "-runall"],
+        subprocess.run([str(vivado/"xsim.bat"), "filter_commit_sim", "-runall"],
                        cwd=str(folder), stdout=f, stderr=subprocess.STDOUT, check=True)
     log = (folder/"idle.txt").read_text(encoding="utf-8", errors="replace")
     print(log[-600:])
-    if "IDLE COMMIT PASS" not in log or "Fatal:" in log:
+    if "FILTER COMMIT PASS" not in log or "Fatal:" in log:
         raise RuntimeError("idle simulation failed")
     call(vivado/"xvlog.bat", "-sv", ROOT/"rtl/board/cdc_snapshot.sv",
-         ROOT/"rtl/dma/capture_stream.sv", ROOT/"sim/tb_stream.sv", cwd=folder)
+         ROOT/"rtl/filter/uba_contract.sv", ROOT/"rtl/filter/watch_events.sv", ROOT/"rtl/filter/watch_step.sv", ROOT/"rtl/filter/watch_engine.sv",
+         ROOT/"rtl/dma/watch_commit.sv", ROOT/"rtl/dma/capture_stream.sv", ROOT/"sim/tb_stream.sv", ROOT/"sim/tb_watch_commit.sv", cwd=folder)
+    call(vivado/"xelab.bat", "tb_watch_commit", "-timescale", "1ns/1ps", "-s", "commit_sim", cwd=folder)
+    with (folder/"commit.txt").open("wb") as f:
+        subprocess.run([str(vivado/"xsim.bat"),"commit_sim","-runall"],cwd=str(folder),
+                       stdout=f, stderr=subprocess.STDOUT, check=True)
+    if "WATCH COMMIT PASS" not in (folder/"commit.txt").read_text(encoding="utf8"):
+        raise RuntimeError("watch commit simulation failed")
     call(vivado/"xvlog.bat", vivado.parent/"data/verilog/src/glbl.v", cwd=folder)
     call(vivado/"xelab.bat", "tb_stream", "glbl", "-L", "xpm", "-timescale", "1ns/1ps", "-s", "stream_sim", cwd=folder)
     with (folder/"stream.txt").open("wb") as f:
@@ -70,6 +78,8 @@ def linux(builder):
     files = ["ps/usb0/build.sh", "ps/usb0/usb0-init", "ps/usb0/upload.c", "ps/usb0/uan-publish",
              "ps/usb0/analyzer.sh", "ps/usb0/fit.its", "ps/src/uan_snapshot.c",
              "ps/src/uba_tx.c", "ps/include/uba_tx.h", "ps/src/uba_live.c",
+             "ps/include/uba_contract.h", "ps/src/uba_policy.c", "ps/include/uba_policy.h",
+             "ps/src/uba_stats.c", "ps/include/uba_stats.h", "ps/src/uba_window.c", "ps/include/uba_window.h", "ps/src/uba_capture.c", "ps/include/uba_capture.h",
              "ps/include/uba_live.h", "ps/include/uba_pages.h", "ps/src/uba_pages.c", "build/dma/demo.uba"]
     call("scp", "-q", *files, builder+":"+WORK+"/")
     call("ssh", "-n", builder, "cd ~/Z7020_ALSA && env/run.sh --arm bash /work/uba-dma/build.sh dma")

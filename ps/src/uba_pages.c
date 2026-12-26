@@ -7,12 +7,12 @@
 #error Requires a little endian decoder
 #endif
 
-int uba_pages_init(struct uba_pages *s, uint64_t run, bool idle, uba_block_fn fn, void *context)
+int uba_pages_init(struct uba_pages *s, uint64_t run, enum uba_format format, uba_block_fn fn, void *context)
 {
-    if (!s || !fn || !run) return -EINVAL;
+    if (!s || !fn || !run || (unsigned)format>UBA_FORMAT_FILTER) return -EINVAL;
     memset(s,0,sizeof(*s));
-    s->idle=idle;
-    s->run=run; s->seq=1; s->used=UBA_HEADER;
+    s->format=format;
+    s->run=run; s->seq=s->output_seq=1; s->used=UBA_HEADER;
     s->publish=fn; s->context=context;
     for (unsigned i=0;i<256;i++) {
         uint32_t v=i;
@@ -26,7 +26,7 @@ static int seal(struct uba_pages *s, unsigned last)
 {
     if (!last && !s->records) return 0;
     uint8_t *b=s->buf;
-    memcpy(b,s->idle ? "UBA2\2\0\100\0" : "UBA1\1\0\100\0",8);
+    memcpy(b,s->format!=UBA_FORMAT_RAW ? "UBA2\2\0\100\0" : "UBA1\1\0\100\0",8);
     put(b+8,s->run,8); put(b+16,s->block++,8); put(b+24,60000000,8);
     put(b+32,s->used-64,4); put(b+36,s->records,4);
     put(b+40,s->records?s->first:0,8); put(b+48,s->records?s->last:0,8);
@@ -42,27 +42,35 @@ static int seal(struct uba_pages *s, unsigned last)
     s->used=UBA_HEADER; s->records=0;
     return rc>0 ? -EIO : rc;
 }
-static int record(struct uba_pages *s, unsigned flags, unsigned gap, uint64_t fold)
+/* Serialization has no knowledge of the page parser's pending phases. */
+int uba_emit(struct uba_pages *s,enum record_kind kind,unsigned flags,uint64_t count,
+             uint64_t tick,const void *data,unsigned len)
 {
-    if (gap) {
-        s->len=snprintf((char *)s->data,sizeof(s->data),"fifo lost %u packets",gap);
-        s->gaps+=gap;
-    }
-    unsigned size=24+((s->len+7)&~7u);
+    if (!len || len>sizeof(s->data)) return -EINVAL;
+    unsigned size=24+((len+7)&~7u);
     if (s->used+size>UBA_MAX_BLOCK) {
         int rc=seal(s,0);
         if (rc) return rc;
     }
     uint8_t *p=s->buf+s->used;
-    if (!s->records) s->first=s->seq;
-    s->last=s->seq;
-    put(p,s->tick,8); put(p+8,s->seq,8);
-    put(p+16,fold?3:gap?1:0,1); put(p+17,(gap||fold)?0:2,1);
-    put(p+18,flags,2); put(p+20,s->len,2); put(p+22,0,2);
-    memcpy(p+24,s->data,s->len);
-    memset(p+24+s->len,0,size-24-s->len);
-    s->seq+=fold?fold:gap?gap:1; s->records++; s->used+=size; s->len=0;
+    if (!s->records) s->first=s->output_seq;
+    s->last=s->output_seq;
+    put(p,tick,8); put(p+8,s->output_seq,8);
+    put(p+16,kind,1); put(p+17,kind==PACKET?2:0,1);
+    put(p+18,flags,2); put(p+20,len,2); put(p+22,0,2);
+    memcpy(p+24,data,len);
+    memset(p+24+len,0,size-24-len);
+    s->output_seq+=count;
+    s->records++; s->used+=size;
     return 0;
+}
+static int record(struct uba_pages *s,enum record_kind kind,unsigned flags,uint64_t count)
+{
+    int rc=s->keep ? s->keep(s,kind,flags,count) :
+        uba_emit(s,kind,flags,count,s->tick,s->data,s->len);
+    s->seq+=count;
+    s->len=0;
+    return rc;
 }
 /* Return 1 on the terminal word. Flush and terminal markers start zero padding. */
 int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
@@ -71,9 +79,17 @@ int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
     for (int i=0;i<UBA_PAGE_BYTES/8;i++) {
         uint64_t w=page[i];
         unsigned type=w>>56;
+        if (s->awaiting_token) {
+            // A page may end just after the D9 marker or the token header.
+            // Keep sideband updates out until both token bytes are consumed.
+            if (s->len) {
+                if (s->len!=1 || type!=0x42) return -EPROTO;
+            } else if (type!=0x80 || ((w>>8)&0xffffffffffffULL)!=s->tick ||
+                       ((w&255)!=0x69 && (w&255)!=0xe1 && (w&255)!=0x2d)) return -EPROTO;
+        }
         if (s->span_phase || (type>=0xd0 && type<=0xd2)) {
             // A span may straddle a page. No interleaved packet or padding.
-            if (!s->idle || s->len || type!=0xd0+s->span_phase) return -EPROTO;
+            if (s->format==UBA_FORMAT_RAW || s->len || type!=0xd0+s->span_phase) return -EPROTO;
             if (type!=0xd2 && ((w>>48)&255)) return -EBADMSG;
             if (type==0xd0) {
                 if ((w&0xffffffffffffULL)<s->tick) return -EBADMSG;
@@ -92,10 +108,48 @@ int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
                 put(s->data+24,sof,4); put(s->data+28,lpm,4);
                 put(s->data+32,1,4); put(s->data+36,(sof?1u:0u) | (lpm?2u:0u),4);
                 s->len=40;
-                int rc=record(s,0,0,n);
+                int rc=record(s,SPAN,0,n);
                 if (rc) return rc;
                 s->tick=s->span_end; s->filtered+=n; s->span_phase=0;
             }
+        } else if (s->pair_phase || type==0xd3) {
+            // One directory entry for two consecutive SOPs. A compact pair
+            // can cross any page boundary, never a GAP, flush or terminal.
+            if (s->format!=UBA_FORMAT_FILTER || type!=0xd3+s->pair_phase) return -EPROTO;
+            if (type==0xd3) {
+                if (s->len || ((w>>48)&255) || (w&0xffffffffffffULL)<s->tick)
+                    return -EBADMSG;
+                s->tick=w&0xffffffffffffULL;
+                s->pair_phase=1;
+                continue;
+            }
+            put(s->data+s->len,w,7);
+            s->len+=7;
+            if (type==0xd4) {
+                unsigned tok=w&255, resp=(w>>24)&255, dt=(w>>32)&255, n=(w>>40)&65535;
+                if (dt<8 || dt>64 || s->tick+dt>0xffffffffffffULL) return -EBADMSG;
+                if (resp==0x5a) {
+                    if (n!=1 || (tok!=0x69 && tok!=0xb4)) return -EBADMSG;
+                } else if ((tok!=0x69 && tok!=0xe1) || !(w&0x7f00) || !(w&0x78000) ||
+                           n<67 || n>1027 ||
+                           (resp!=0xc3 && resp!=0x4b && resp!=0x87 && resp!=0x0f))
+                    return -EBADMSG;
+            }
+            if (s->data[3]==0x5a || type==0xd8) {
+                int rc=record(s,PAIR,0,2);
+                if (rc) return rc;
+                s->tick+=s->data[4];
+                s->pair_phase=0;
+            } else ++s->pair_phase;
+        } else if (type==0xd9) {
+            unsigned id=(w>>48)&255;
+            uint64_t tick=w&0xffffffffffffULL;
+            if (s->format!=UBA_FORMAT_FILTER || s->trigger_id || s->len ||
+                tick<s->tick || !id || id>4) return -EPROTO;
+            s->trigger_id=id; s->awaiting_token=1; s->tick=tick;
+            s->len=snprintf((char *)s->data,sizeof(s->data),"TRIG#%u",id);
+            int rc=record(s,MARK,0,0);
+            if (rc) return rc;
         } else if (type==0x80) {
             if (s->len) return -EPROTO;
             if (((w>>8)&0xffffffffffffULL)<s->tick) return -EBADMSG;
@@ -106,12 +160,16 @@ int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
             if (!s->len || s->len+n>sizeof(s->data)) return -EBADMSG;
             memcpy(s->data+s->len,&w,n); s->len+=n;
             if (type!=7) {
-                int rc=record(s,(type>>3)&1,0,0);
+                s->awaiting_token=0;
+                int rc=record(s,PACKET,(type>>3)&1,1);
                 if (rc) return rc;
             }
         } else if (type==0xe0 && (uint32_t)w) {
-            if ((s->idle && s->len) || ((w>>32)&0xffffff)) return -EBADMSG;
-            int rc=record(s,0,(uint32_t)w,0);
+            if ((s->format!=UBA_FORMAT_RAW && s->len) || ((w>>32)&0xffffff)) return -EBADMSG;
+            unsigned lost=(uint32_t)w;
+            s->len=snprintf((char *)s->data,sizeof(s->data),"fifo lost %u packets",lost);
+            s->gaps+=lost;
+            int rc=record(s,GAP,0,lost);
             if (rc) return rc;
         } else if (type==0xf0 || type==0xff) {
             if (s->len || (w<<8)) return -EBADMSG;
@@ -132,7 +190,7 @@ int uba_pages_flush(struct uba_pages *s)
 
 int uba_pages_finish(struct uba_pages *s,uint64_t seen,uint64_t filtered,uint32_t lost)
 {
-    if (!s || s->closed || !s->terminal || s->len || s->span_phase) return -EPROTO;
+    if (!s || s->closed || !s->terminal || s->len || s->span_phase || s->pair_phase) return -EPROTO;
     s->closed=1;
     if (s->gaps!=lost || s->seq-1!=seen || s->filtered!=filtered) return -EBADMSG;
     return seal(s,1);

@@ -9,6 +9,7 @@ from .io import blocks, uan1
 from .filters import compile_rules
 from .pipeline import analyze
 from .report import Report
+from .hardware import encode, PRESETS
 
 
 def main():
@@ -18,9 +19,14 @@ def main():
     record.add_argument("target", type=Path)
     record.add_argument("--run", required=True, type=int)
     record.add_argument("--ms", type=int, default=5000)
-    record.add_argument("--profile", choices=["raw", "idle"], default="raw",
-                        help="idle uses PL reduction of regular SOF and repeated LPM NYET (UBA2)")
+    record.add_argument("--profile", choices=["raw", "filter"],
+                        help="default raw, filter defaults to lossless NAK compression")
+    record.add_argument("--segments", type=int, default=1, help="independent rearmed captures with a timing manifest")
+    record.add_argument("--reload", action="store_true", help="reload steps from --hardware between blocks")
     record.add_argument("--selftest", action="store_true", help="use internal periodic ACK source")
+    policy = record.add_mutually_exclusive_group()
+    policy.add_argument("--preset", choices=list(PRESETS), help="FILTER preset, implies filter mode")
+    policy.add_argument("--hardware", type=Path, help="FILTER policy JSON, implies filter mode")
     record.add_argument("--wireshark", action="store_true",
                         help="launch live Wireshark, excluding SOF from the view by default")
     record.add_argument("--include-sof", action="store_true",
@@ -50,6 +56,11 @@ def main():
     try:
         if args.command == "record":
             from .io import live
+            bank = encode(PRESETS[args.preset]) if args.preset else None
+            if args.hardware:
+                bank = encode(json.loads(args.hardware.read_text(encoding="utf-8-sig")))
+            if bank and args.profile == "raw" or args.selftest and (bank or args.profile == "filter"):
+                raise ValueError("hardware filtering cannot be combined with raw or selftest")
             connect = backend(args.backend)
             if (args.rules or args.plugin) and not args.out:
                 raise ValueError("live rules and decoders require --out")
@@ -64,10 +75,16 @@ def main():
                 from .live_filter import LiveFilter
                 spec = json.loads(args.rules.read_text(encoding="utf-8")) if args.rules else []
                 observer = LiveFilter(spec, args.out, args.plugin)
+            from .io.series import record_series
+            observers = tuple(o for o in (view, observer) if o is not None)
+            if args.reload and (not args.hardware or len(bank)!=264):
+                raise ValueError("--reload requires --hardware with watch steps")
+            if args.segments != 1 and (observers or args.reload or args.selftest or not bank):
+                raise ValueError("segments require a hardware policy and a separate offline analysis")
             with connect() as link:
-                observers = tuple(o for o in (view, observer) if o is not None)
-                stats = live.record(link, args.target, args.run, args.ms, args.selftest,
-                                    observers or None, args.profile)
+                stats = record_series(link, args.target, args.run, args.ms, args.segments,
+                                      args.selftest, observers or None, args.profile, bank,
+                                      args.hardware if args.reload else None)
             if view is not None:
                 stats["wireshark"] = view.result
             if observer is not None:

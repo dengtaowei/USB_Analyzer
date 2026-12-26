@@ -1,0 +1,9 @@
+QT = core gui widgets
+CONFIG += console c++17
+CONFIG -= app_bundle
+TARGET = test_session
+TEMPLATE = app
+INCLUDEPATH += ..
+SOURCES += session_test.cpp ../session.cpp ../analysis.cpp ../protocol.cpp ../captureclient.cpp ../hardware.cpp ../metadata.cpp ../analysisworker.cpp ../filter.cpp
+msvc:QMAKE_CXXFLAGS += /utf-8
+RESOURCES += ../views.qrc

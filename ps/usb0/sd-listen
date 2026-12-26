@@ -1,6 +1,6 @@
 #!/bin/sh
 # For a dedicated analyzer SD boot, with both J4 USB sockets empty.
-# Start before FunctionFS. Only the host's REC1/REC2 command starts DMA.
+# Start before FunctionFS. DMA waits for a host capture command.
 set -eu
 [ "$1" = start ] || exit 0
 reg() { devmem "$1" 32; }
@@ -8,7 +8,8 @@ fail() { echo "UBA SD: listener unavailable ($1), leave J4 disconnected"; exit 1
 echo "UBA SD: initializing passive HS listener, JP1 must be open"
 [ "$(reg 0x43d40000)" = 0x55414E31 ] || fail image
 [ "$(reg 0x43d4001c)" = 0x30000002 ] || fail version
-[ "$(reg 0x43d4005c)" = 0x49444C31 ] || fail IDL1
+[ "$(reg 0x43d40070)" = 0x46494C54 ] || fail FILTER
+[ "$(reg 0x43d401c4)" = 0x45565432 ] || fail EVT2
 [ "$(reg 0x43d40004)" = 0x00000001 ] || fail state
 [ "$(reg 0x43d40040)" = 0x00000000 ] || fail DMA
 [ ! -d /sys/module/dwc2 ] || fail driver

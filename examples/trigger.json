@@ -1,0 +1,10 @@
+{
+  "in_nak": true,
+  "ping_nak": true,
+  "post_ms": 500,
+  "rules": [
+    {"action":"trigger", "direction":"in", "endpoints":[1], "mask":16384, "value":16384},
+    {"action":"keep", "direction":"in", "endpoints":[1], "mask":512, "value":512},
+    {"action":"slice", "direction":"in", "endpoints":[1], "min_payload":64}
+  ]
+}

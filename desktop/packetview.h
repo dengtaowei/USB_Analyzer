@@ -51,8 +51,8 @@ public:
         case 3:return pidName(p.pid);
         case 4:return value(p.addr);
         case 5:return value(p.ep);
-        case 6:return p.raw.size();
-        case 7:return p.summary();
+        case 6:return p.wireSize();
+        case 7:return p.inferred?QString("推断关联 · ")+p.summary():p.summary();
         default:return p.status();
         }
     }
@@ -60,6 +60,15 @@ public:
         beginResetModel();visible.clear();
         for(int i=0;i<packets.size();i++) if(filter.accepts(packets[i])) visible.append(i);
         endResetModel();
+    }
+    void highlight(u64 seq,int rule){
+        for(auto &p:packets)if(p.seq==seq){
+            if(p.triggerRule!=rule){
+                p.triggerRule=rule;
+                rebuild(); // A late WATCH can add or remove a filter match.
+            }
+            return;
+        }
     }
     void replace(QVector<Packet> items){
         beginResetModel();packets=std::move(items);visible.clear();

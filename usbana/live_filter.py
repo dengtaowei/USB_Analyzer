@@ -14,7 +14,7 @@ from .windows import Windows
 from .pipeline import analyze
 
 
-def _worker(path, directory, rules, plugins, done, idle):
+def _worker(path, directory, rules, plugins, done, v2):
     try:
         with ExitStack() as stack, path.open("rb", buffering=0) as raw, (directory / "hits.jsonl").open(
                 "x", encoding="utf-8") as log:
@@ -22,7 +22,7 @@ def _worker(path, directory, rules, plugins, done, idle):
             counts = Counter({rule.name: 0 for rule in rules})
             packets = filtered = 0
             windows = None
-            if idle:
+            if v2:
                 windows = Windows(stack.enter_context(
                     (directory/"seconds.jsonl").open("x", encoding="utf-8")), capture.hz)
             next_update = 0
@@ -79,11 +79,11 @@ class LiveFilter:
         directory.mkdir(parents=True, exist_ok=False)
 
     @contextmanager
-    def follow(self, path, idle=False):
+    def follow(self, path, v2=False):
         # spawn also avoids inheriting WinUSB handles or open file buffers.
         ctx = multiprocessing.get_context("spawn")
         done = ctx.Event()
-        process = ctx.Process(target=_worker, args=(path, self.directory, self.rules, self.plugins, done, idle))
+        process = ctx.Process(target=_worker, args=(path, self.directory, self.rules, self.plugins, done, v2))
         process.start()
         try:
             yield

@@ -1,0 +1,7 @@
+{
+  "in_nak": true,
+  "post_ms": 1000,
+  "rules": [
+    {"action":"trigger", "direction":"setup", "mask":65535, "value":1664}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "pre_ms": 50,
+  "post_ms": 40,
+  "steps": [
+    {
+      "event": "setup",
+      "windows": [{"mask": 65535, "value": 1664}],
+      "actions": ["mark"]
+    },
+    {
+      "event": "ack",
+      "endpoint": 0,
+      "direction": "setup",
+      "timeout_ticks": 600000,
+      "on_timeout": ["trigger"],
+      "actions": ["trigger"]
+    }
+  ]
+}

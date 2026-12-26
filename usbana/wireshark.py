@@ -12,7 +12,7 @@ from .io import blocks, pcapng
 from .io.live import Tail
 from .model import Packet
 
-HZ = 60000000  # REC1 and REC2 live timebase
+HZ = 60000000  # RAW and FILTER live timebase
 
 
 def _executable():
@@ -104,7 +104,7 @@ class Wireshark:
         self.result = None
 
     @contextmanager
-    def follow(self, path, idle=False):
+    def follow(self, path, v2=False):
         ctx = multiprocessing.get_context("spawn")
         done = ctx.Event()
         rx, tx = ctx.Pipe(duplex=False)

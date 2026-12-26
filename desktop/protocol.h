@@ -4,6 +4,7 @@
 #include <QString>
 #include <QIODevice>
 #include <array>
+#include <bitset>
 
 namespace uba {
 using u64 = quint64;
@@ -19,9 +20,16 @@ QString hex(u64 n, int digits);
 struct Packet {
     u64 seq=0, tick=0, delta=0, tokenSeq=0;
     QByteArray raw;
+    QByteArray suffix;
+    int original=0,triggerRule=0;
+    int wireSize() const {return original?original:raw.size();}
+    int payloadSize() const {return data() && wireSize()>=3 ? wireSize()-3 : -1;}
+    int prefixSize() const {return original ? raw.size()-1 : qMax(0,payloadSize());}
+    int suffixOffset() const {return wireSize()-2-suffix.size();} // relative to PID
+    int omittedPayload() const {return original ? suffixOffset()-raw.size() : 0;}
     int pid=Invalid, token=-1, addr=-1, ep=-1, frame=-1, speed=0;
     Check check=Good;
-    bool rx=false;
+    bool rx=false,inferred=false;
     bool bad() const {return rx || check!=Good;}
     bool data() const {return pid==Data0 || pid==Data1 || pid==Data2 || pid==Mdata;}
     bool tokenPid() const {return pid==In || pid==Out || pid==Setup || pid==Ping;}
@@ -32,20 +40,33 @@ struct Packet {
     QString request() const;
 };
 struct Stats {
+    u64 packedNak=0,sliced=0,omitted=0;
     u64 run=0,hz=0,blocks=0,packets=0,filtered=0,foldedSof=0,lpmGroups=0,lost=0,
         gaps=0,errors=0,notices=0,setup=0,bytes=0,lastTick=0;
-    int version=0;
+    int version=0,triggerRule=0;
+    u32 watchCause=0;
+    u64 statsRows=0,statsPackets=0,skipped=0;
+    bool clipped=false,hasWindow=false,hasOmit=false,hasUpdates=false;
+    int monitorKey=-1,periodUf=-1;
+    std::bitset<4096> unmonitored;
+    QString counterInfo,lastStat,watchNote;
+    struct Snapshot { u64 tick; QVector<u64> columns; };
+    QVector<Snapshot> recent;
+    u64 triggerSeq=0,triggerTick=0;
     bool last=false;
     std::array<u64,PidCount> counts{};
-    u64 total() const {return packets+filtered+lost;}
+    u64 total() const {return packets+filtered+lost+statsPackets;}
 };
+// Boundary occurs before packet 'before', possibly at the end of the block.
+struct Boundary { int before; u64 seq,tick; int kind; QByteArray body{}; };
 struct Decoder {
     Stats s;
-    void block(const QByteArray &block, QVector<Packet> &output);
+    u64 nextSequence()const{return next;}
+    void block(const QByteArray &block, QVector<Packet> &output, QVector<Boundary> *markers=nullptr);
 private:
     u64 next=1;
     Packet prev;
-    bool unknownGap=false;
+    bool unknownGap=false,expectTrigger=false;
     void packet(Packet &pkt);
     void notice(int kind, u64 seq, u64 tick, const QByteArray &body);
 };

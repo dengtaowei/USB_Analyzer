@@ -95,9 +95,12 @@ QJsonObject compare(const Observation &a,const Observation &b,const QString &tar
             failures<<"目标控件不可见或中心被遮挡";
         if(mustChange && comparable && !changed)failures<<"状态应变化但控件画面未改变";
     }
-    if(a.state.value("matches")!=b.state.value("matches") && regions["matches"].toInt(-1)==0)
+    auto visible=[&](QString key){
+        return a.controls[key].toObject()["visible"].toBool() && b.controls[key].toObject()["visible"].toBool();
+    };
+    if(visible("matches") && a.state.value("matches")!=b.state.value("matches") && regions["matches"].toInt(-1)==0)
         failures<<"匹配数变化但列表计数没有刷新";
-    if(a.state.value("seq")!=b.state.value("seq") && regions["details"].toInt(-1)==0)
+    if(visible("details") && a.state.value("seq")!=b.state.value("seq") && regions["details"].toInt(-1)==0)
         failures<<"选中包序号变化但详情没有刷新";
     QJsonArray diff;
     for(auto it=b.state.begin();it!=b.state.end();++it)

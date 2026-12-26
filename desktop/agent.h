@@ -9,7 +9,7 @@
 
 namespace review {
 struct Plan {
-    QString target,label;
+    QString target,label,resultTarget;
     QJsonObject expected;
     std::function<void()> apply;
     std::function<bool(const QJsonObject &)> settled;

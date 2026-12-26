@@ -2,6 +2,8 @@
  * No host supplied physical address, register offset or file name. */
 #define _GNU_SOURCE
 #include "uba_live.h"
+#include "uba_window.h"
+#include "uba_policy.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -14,7 +16,7 @@
 #error Requires a little endian PS
 #endif
 enum { RING = 0x38000000, BYTES = 1<<26, PAGE = UBA_PAGE_BYTES, PAGES = BYTES / PAGE };
-enum { CTRL=16, TAIL, HEAD, DONE, STAT, LOSS, MAGIC, IDLE_ID, SEEN_LO, SEEN_HI, FOLD_LO, FOLD_HI };
+enum { CTRL=16, TAIL, HEAD, DONE, STAT, LOSS, MAGIC, SEEN_LO=24, SEEN_HI, FOLD_LO, FOLD_HI, FILTER_ID, OPTIONS, RULES=48 };
 static uint64_t now_ms(void)
 {
     struct timespec ts;
@@ -33,21 +35,52 @@ static int reserved(void)
         !access("/proc/device-tree/reserved-memory/uba@38000000/no-map",F_OK);
 }
 static void fence(void) { __sync_synchronize(); }
-static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages *s,
-                   uint32_t duration,int profile,uba_stop_fn stop_requested)
+static int install(volatile uint32_t *r,const struct uba_request *req)
 {
+    struct uba_pending p={0};
+    struct uba_reply result;
+    int rc=uba_policy_begin(r,&p,req,NULL,0);
+    if(rc) return rc;
+    uint64_t until=now_ms()+100;
+    while(!uba_policy_poll(r,&p,&result)) {
+        if(now_ms()>until) return -ETIMEDOUT;
+        usleep(10);
+    }
+    return -(int)result.error;
+}
+static int snapshot(volatile uint32_t *r,struct uba_pages *s,int final)
+{
+    uint32_t buf[16];
+    for(unsigned i=0;i<16;i++) buf[i]=r[UBA_RESULT+i];
+    return uba_window_event(s,buf,r[UBA_APPLIED],final);
+}
+static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages *s,
+                   const struct uba_request *req,uba_stop_fn stop_requested)
+{
+    const uint32_t duration=req->ms;
+    const enum uba_profile profile=req->profile;
     if (r[0]!=0x55414e31 || r[7]!=0x30000002 || r[MAGIC]!=0x444d4131) return -ENODEV;
     if (r[STAT]&4) return -EIO;
     if ((r[STAT]&7)!=2 || (r[CTRL]&1) || r[HEAD]!=r[TAIL]) return -EBUSY;
     if (profile!=UBA_TEST && (r[1]!=0 || (r[2]&~12u)!=0x00488801 || r[3]!=0x00040424))
         return -ENOLINK;
     uint32_t tail=r[TAIL],done=r[DONE];
-    const unsigned mode=profile==UBA_TEST?2:s->idle?4:0;
-    if (s->idle && r[IDLE_ID]!=0x49444c31) return -ENOTSUP;
+    const bool gated=profile==UBA_FILTER;
+    const unsigned mode=gated ? 4u : profile==UBA_TEST ? 2u : 0u;
+    if (r[FILTER_ID]!=0x46494c54) return -ENOTSUP;
+    if (gated) {
+        int err=install(r,req);
+        if(err) return err;
+        for (int i=0;i<16;i++) r[RULES+i]=req->bank[2+i];
+        r[OPTIONS]=req->bank[0];
+        fence();
+        if (r[OPTIONS]!=req->bank[0]) return -EIO;
+        for (int i=0;i<16;i++) if (r[RULES+i]!=req->bank[2+i]) return -EIO;
+    }
     r[CTRL]=mode; fence();
     // Mode crosses into ULPI before RUN. Wait for the selected path to settle.
     uint64_t deadline=now_ms()+100;
-    while ((r[STAT]&16)!=(s->idle?16u:0u)) {
+    while ((r[STAT]&16)!=(gated?16u:0u)) {
         if (now_ms()>deadline) return -ETIMEDOUT;
         usleep(50);
     }
@@ -55,16 +88,32 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
     deadline=start+duration+10000;
     r[CTRL]=mode|1; fence();
     int rc=0,stop=0;
+    struct uba_pending pending={0};
+    struct uba_reply reply;
+    uint64_t submitted=0;
     for (;;) {
         uint64_t now=now_ms();
         int requested=0;
-        if (!stop && stop_requested && now>=poll) {
-            requested=stop_requested(s->context,s->run);
+        if (!stop && stop_requested && !pending.request && !pending.error && now>=poll) {
+            struct uba_request edit;
+            requested=stop_requested(s->context,s->run,&edit);
+            if(requested==UBA_REQUEST_EDIT) {
+                requested=0;
+                if(req->extended) {
+                    rc=uba_policy_begin(r,&pending,req,&edit,s->trigger_id || r[DONE]!=done);
+                    submitted=now;
+                }
+            }
             if (requested<0) rc=requested;
             poll=now+2;
         }
-        // Both stop paths drain the DMA ring and check the hardware counters.
-        if (!stop && (requested || now-start>=duration)) {
+        // Do not interleave a reply with a TRIG# marker and its token.
+        if(!rc && !s->awaiting_token && (pending.request || pending.error)) {
+            if(uba_policy_poll(r,&pending,&reply))
+                rc=uba_window_update(s,reply.generation,reply.tick,reply.error);
+            else if(now-submitted>1000) rc=-ETIMEDOUT;
+        }
+        if(!stop && (requested || now-start>=duration || r[DONE]!=done)) {
             r[CTRL]=mode; fence(); stop=1; deadline=now+10000;
         }
         if ((r[STAT]&6)!=2) {rc=-EIO;break;}
@@ -82,7 +131,7 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
         if (!ready) {
             if (stop && r[DONE]!=done) {
                 fence();
-                if (r[HEAD]==tail) break;
+                if (r[HEAD]==tail && (rc || (!pending.request && !pending.error))) break;
             }
             usleep(100);
             continue;
@@ -95,7 +144,8 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
                 uint32_t lo=mem[offset+2*i],hi=mem[offset+2*i+1];
                 buf[i]=lo|((uint64_t)hi<<32);
             }
-            int ret=uba_pages_feed(s,buf);
+            if(req->extended && r[UBA_RESULT]) rc=snapshot(r,s,0);
+            int ret=rc?rc:uba_pages_feed(s,buf);
             if (ret<0) rc=ret;
         }
         fence(); r[TAIL]=++tail; fence();
@@ -103,24 +153,20 @@ static int capture(volatile uint32_t *r,volatile uint32_t *mem,struct uba_pages 
     r[CTRL]=mode; fence();
     if (!rc && (r[STAT]&7)!=2) rc=-EIO;
     if (!rc) {
-        // IDL1 exposes a final SOP count for RAW, TEST and IDLE alike.
-        // Older RAW-only images have no hardware observation register.
-        uint64_t seen=s->seq-1,folded=0;
-        if (r[IDLE_ID]==0x49444c31) {
-            seen=((uint64_t)r[SEEN_HI]<<32)|r[SEEN_LO];
-            folded=((uint64_t)r[FOLD_HI]<<32)|r[FOLD_LO];
-        }
-        rc=uba_pages_finish(s,seen,folded,r[LOSS]);
+        uint64_t seen=((uint64_t)r[SEEN_HI]<<32)|r[SEEN_LO];
+        uint64_t folded=((uint64_t)r[FOLD_HI]<<32)|r[FOLD_LO];
+        if(req->extended) rc=snapshot(r,s,1);
+        if(!rc) rc=uba_pages_finish(s,seen,folded,r[LOSS]);
     }
     fprintf(stderr,"DMA run=%llu pages=%u records=%llu lost=%llu rc=%d\n",
         (unsigned long long)s->run,tail,(unsigned long long)(s->seq-1),
         (unsigned long long)s->gaps,rc);
     return rc;
 }
-int uba_live(uint64_t run,uint32_t ms,int profile,uba_block_fn publish,void *context,uba_stop_fn stop_requested)
+int uba_live_request(const struct uba_request *req,uba_block_fn publish,void *context,
+                     uba_stop_fn stop_requested)
 {
-    if (!publish || profile<UBA_RAW || profile>UBA_IDLE || !run || ms<100 ||
-        ms>(profile==UBA_IDLE?43200000u:3600000u)) return -EINVAL;
+    if (!publish || uba_validate_request(req)) return -EINVAL;
     if (!reserved()) return -ENODEV;
     int fd=open("/dev/mem",O_RDWR|O_SYNC);
     if (fd<0) return -errno;
@@ -130,8 +176,10 @@ int uba_live(uint64_t run,uint32_t ms,int profile,uba_block_fn publish,void *con
     int rc=-ENOMEM;
     if (regs!=MAP_FAILED && mem!=MAP_FAILED) {
         struct uba_pages s;
-        rc=uba_pages_init(&s,run,profile==UBA_IDLE,publish,context);
-        if (!rc) rc=capture(regs,mem,&s,ms,profile,stop_requested);
+        rc=uba_pages_init(&s,req->run,uba_capture_format(req->profile),publish,context);
+        if (!rc) rc=uba_window_open(&s,req,BYTES);
+        if (!rc) rc=capture(regs,mem,&s,req,stop_requested);
+        uba_window_close(&s);
     }
     if (regs!=MAP_FAILED) munmap(regs,4096);
     if (mem!=MAP_FAILED) munmap(mem,BYTES);

@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 from .core.usb import TokenTracker
+from .core.trigger import TriggerTracker
 from .model import Notice, FilteredSpan, gap_length
 
 
@@ -15,7 +16,9 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
     expected = 1
     gap_known = False
     previous_tick = None
+    trigger = TriggerTracker(capture.version)
     filtered = lost = sof = lpm = 0
+    compact = sliced = omitted = 0
 
     def annotation(value):
         if isinstance(value, str):
@@ -45,6 +48,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
         publish(event, ())
 
     for record in capture.records:
+        trigger.feed(record, expected, previous_tick)
         if isinstance(record, Notice):
             if isinstance(record.detail, FilteredSpan):
                 span = record.detail
@@ -79,7 +83,11 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
         event = tracker.feed(record)
         count += 1
         pids[event.pid] += 1
-        if event.check not in ("OK", "NONE"):
+        compact += int(record.packed_nak)
+        if record.original:
+            sliced += 1
+            omitted += record.omitted_payload
+        if event.check not in ("OK", "NONE", "PL_OK"):
             errors[event.check] += 1
         if record.rx_error:
             errors["RX_ERROR"] += 1
@@ -89,6 +97,9 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
     result = dict(run=capture.run, tick_hz=capture.hz, packets=count, pids=dict(pids),
                 errors=dict(errors), notices=dict(notices), plugin_errors=failures,
                 rule_hits={name: hits[name] for name in hit_keys})
+    result.update(trigger.metadata)
+    if trigger.finish():
+        result["trigger"] = trigger.event
     summaries = {}
     for name, plugin in active.items():
         try:
@@ -102,5 +113,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
     if capture.version == 2 or filtered or lost:
         result.update(filtered_packets=filtered, dropped_packets=lost,
                       sof_folded=sof, lpm_nyet_groups_folded=lpm,
-                      accounted_packets=count+filtered+lost)
+                      accounted_packets=count+filtered+lost+trigger.metadata.get("stats_only_packets",0))
+    if compact or sliced:
+        result.update(packed_nak_pairs=compact, sliced_packets=sliced, omitted_payload_bytes=omitted)
     return result

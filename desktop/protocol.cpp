@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "metadata.h"
 #include <QtEndian>
 #include <QSaveFile>
 #include <QDataStream>
@@ -14,6 +15,7 @@ QString pidName(int n) {
     return names.value(n);
 }
 QString Packet::status() const {
+    if(original) return "PL_OK";
     static const char* labels[]={"OK","PID","长度","CRC5","CRC16"};
     return rx ? (check==Good ? "RX" : QString("RX · ")+labels[check]) : QString(labels[check]);
 }
@@ -27,6 +29,8 @@ QString Packet::request() const {
     return QString("REQUEST 0x%1").arg(hex(req,2));
 }
 QString Packet::summary() const {
+    if(triggerRule) return QString("硬件触发 · 规则 %1 · %2").arg(triggerRule).arg(pidName(pid));
+    if(original) return QString("%1 B   硬件截短 · 首尾各 14 B").arg(payloadSize());
     if (bad()) return "异常  ·  "+status();
     if (isSetup()) return request()+QString("   wValue 0x%1   %2 B").arg(hex(r16(raw.constData()+3),4)).arg(r16(raw.constData()+7));
     if (pid==Sof) return QString("帧号 %1").arg(frame);
@@ -80,6 +84,7 @@ static void decode(Packet &p,bool ext) {
             p.token=p.pid; p.tokenSeq=p.seq;
         }
     } else if (p.data()) {
+        if(p.original) return;
         if (n<3) {p.check=BadLength;return;}
         unsigned crc=0xffff;
         for(int k=1;k<n-2;k++) {
@@ -96,15 +101,24 @@ void Decoder::packet(Packet &p) {
     if(adjacent) p.delta=p.tick-prev.tick;
     const double us=double(p.delta)*1e6/s.hz;
     decode(p,adjacent && prev.pid==Ext && !prev.bad() && us<=2);
+    if(expectTrigger){
+        require(p.seq==s.triggerSeq && p.tick==s.triggerTick && !p.bad() && p.speed==2 &&
+                (p.pid==In || p.pid==Out || p.pid==Setup),"触发标记与令牌不一致");
+        p.triggerRule=s.triggerRule;
+        expectTrigger=false;
+    }
     if (adjacent && prev.token>=0 && !prev.bad() && !p.tokenPid()) {
         int rate=p.speed==2?480:12;
-        int bound=(10*prev.raw.size()+rate-1)/rate+(rate==480?3:20);
+        int bound=(10*prev.wireSize()+rate-1)/rate+(rate==480?3:20);
         bool direct=prev.tokenPid();
         bool data=direct && p.data() && prev.pid!=Ping;
         bool hand=(direct && prev.pid==In && (p.pid==Nak || p.pid==Stall)) ||
                   (direct && prev.pid==Ping && (p.pid==Ack || p.pid==Nak || p.pid==Stall)) ||
                   (prev.data() && p.handshake() && (prev.token==Out || p.pid==Ack));
         if (us<=bound && (data || hand)) {
+            const u64 offset=direct?0:u64(prev.wireSize());
+            p.inferred=prev.inferred || p.speed!=2 || s.hz!=60000000 ||
+                       p.delta<offset+(direct?8:4) || p.delta>offset+64;
             p.token=prev.token;p.tokenSeq=prev.tokenSeq;p.addr=prev.addr;p.ep=prev.ep;
         }
     }
@@ -113,7 +127,18 @@ void Decoder::packet(Packet &p) {
     s.errors+=p.bad(); s.setup+=p.isSetup();
 }
 void Decoder::notice(int k,u64 seq,u64 tick,const QByteArray &b) {
-    prev=Packet(); s.notices++;
+    s.notices++;
+    if(k==5){
+        if(readMetadata(s,seq,tick,next,b))return;
+        if(b.startsWith("TRIG#")){
+            require(s.version==2 && !s.triggerRule && seq==next && tick>=s.lastTick &&
+                    b.size()==6 && b.at(5)>='1' && b.at(5)<='4',"非法硬件触发标记");
+            s.triggerRule=b.at(5)-'0';s.triggerSeq=seq;s.triggerTick=tick;
+            expectTrigger=true;
+        }
+        return;
+    }
+    prev=Packet();
     if (k==3 && s.version==2) {
         require(b.size()==40 && seq>=next && tick>=s.lastTick,"非法汇总记录");
         const char *v=b.constData();
@@ -134,7 +159,7 @@ void Decoder::notice(int k,u64 seq,u64 tick,const QByteArray &b) {
         ++s.gaps;unknownGap=true;
     }
 }
-void Decoder::block(const QByteArray &buf,QVector<Packet> &out) {
+void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary> *markers) {
     require(!s.last && buf.size()>=64 && buf.size()<=65536,"块长度或结束标志错误");
     const char *b=buf.constData();
     int ver=r16(b+4);
@@ -151,23 +176,54 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out) {
         auto h=b+off;
         int kind=byte(h[16]),speed=byte(h[17]),flags=r16(h+18),n=r16(h+20),padded=(n+7)&~7;
         off+=24;
-        require(off+padded<=buf.size() && !r16(h+22) && kind<=6,"非法记录");
+        require(off+padded<=buf.size() && !r16(h+22) && kind<=7,"非法记录");
         for(int j=n;j<padded;j++) require(b[off+j]==0,"填充字节错误");
         u64 tick=r64(h),seq=r64(h+8);
         if(!count++) first=seq;
         last=seq;
         QByteArray data=buf.mid(off,n);
-        if (!kind) {
+        require(!expectTrigger || !kind,"触发标记之后缺少原始令牌");
+        require(!s.hasOmit || (kind!=0 && kind!=3 && kind!=7),"省略计数不能混入数据包");
+        if (kind==7) {
+            require(ver==2 && s.hz==60000000 && !speed && !flags && (n==7 || n==35)
+                    && seq<UINT64_MAX-1 && tick<(1ULL<<48),"非法硬件压缩记录");
+            Packet t,r;
+            t.seq=seq;t.tick=tick;t.speed=2;t.raw=data.left(3);
+            int dt=byte(data[4]),size=r16(data.constData()+5);
+            require(dt>=8 && dt<=64 && tick+dt<(1ULL<<48),"压缩记录时间错误");
+            if(markers && seq>next && !unknownGap)markers->append({out.size(),seq,tick,1});
+            packet(t);
+            r.seq=seq+1;r.tick=tick+dt;r.speed=2;r.raw=data.mid(3,1);
+            if(n==7){
+                require(!t.bad() && (t.pid==In || t.pid==Ping) && size==1 &&
+                        byte(data[3])==0x5a,"非法 NAK 压缩记录");
+                s.packedNak++;
+            }else{
+                int id=byte(data[3]);
+                require(!t.bad() && (t.pid==In || t.pid==Out) && t.addr>0 && t.ep>0 &&
+                        size>=67 && size<=1027 && (id==0xc3 || id==0x4b || id==0x87 || id==0x0f),
+                        "非法 DATA 截短记录");
+                r.original=size;r.raw+=data.mid(7,14);r.suffix=data.right(14);
+                s.sliced++;s.omitted+=r.omittedPayload();
+            }
+            packet(r);
+            out.append(std::move(t));out.append(std::move(r));
+        } else if (!kind) {
             require(speed<=2 && flags<=1 && n,"无效 USB 记录");
             Packet p; p.seq=seq;p.tick=tick;p.raw=data;p.speed=speed;p.rx=flags;
-            packet(p);out.append(std::move(p));
+            if(markers && seq>next && !unknownGap)markers->append({out.size(),seq,tick,1});
+            packet(p);
+            out.append(std::move(p));
         } else {
             require(!speed && !flags,"无效事件标志");
+            const auto gaps=s.gaps;
             notice(kind,seq,tick,data);
+            if(markers)markers->append({out.size(),seq,tick,s.gaps!=gaps?1:kind,kind==5?data:QByteArray{}});
         }
         off+=padded;
     }
     s.last=r32(b+56);
+    require(!s.last || !expectTrigger,"触发标记之后缺少原始令牌");
     require(count==r32(b+36) && first==r64(b+40) && last==r64(b+48) && (count||s.last),"记录索引错误");
     s.blocks++;s.bytes+=buf.size();
 }
@@ -182,7 +238,7 @@ void exportPcap(const QString &path,const QVector<Packet> &packets,const QVector
         auto &p=packets[i];
         u64 ns=p.tick/hz*1000000000ULL+((p.tick%hz)*1000000000ULL+hz/2)/hz;
         u32 n=p.raw.size(),pad=(-n)&3,len=32+n+pad;
-        d<<u32(6)<<len<<u32(0)<<u32(ns>>32)<<u32(ns)<<n<<n;
+        d<<u32(6)<<len<<u32(0)<<u32(ns>>32)<<u32(ns)<<n<<u32(p.wireSize());
         d.writeRawData(p.raw.constData(),int(n));
         d.writeRawData("\0\0\0",int(pad)); d<<len;
     }

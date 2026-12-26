@@ -19,6 +19,8 @@ void Filter::parse(QString input) {
     input.replace("&&"," ");
     const QRegularExpression expr("^([A-Z]+)(==|!=|>=|<=|=|>|<)(.+)$");
     for(QString term:input.split(' ',Qt::SkipEmptyParts)) {
+        if(term=="INFERRED"){tests.append([](const Packet&p){return p.inferred;});continue;}
+        if(term=="TRIGGER"){tests.append([](const Packet&p){return p.triggerRule!=0;});continue;}
         if(term=="ERROR"){tests.append([](const Packet&p){return p.bad();});continue;}
         if(!term.contains(QRegularExpression("[=<>]"))) term="PID="+term;
         auto m=expr.match(term);
@@ -55,14 +57,19 @@ void Filter::parse(QString input) {
                 bool payload=key=="DATA";
                 tests.append([=](const Packet&p){
                     if(payload && (!p.data() || p.raw.size()<3)) return false;
-                    const int end=p.raw.size()-(payload?2:0)-mask.size();
-                    for(int i=payload?1:0;i<=end;i++){
-                        int k=0;
-                        for(;k<mask.size();k++)
-                            if(mask[k]!=-1 && mask[k]!=quint8(p.raw.at(i+k))) break;
-                        if(k==mask.size()) return !ne;
-                    }
-                    return ne;
+                    auto contains=[&](const QByteArray &part,int from,int trim){
+                        const int end=part.size()-trim-mask.size();
+                        for(int i=from;i<=end;i++){
+                            int k=0;
+                            for(;k<mask.size();k++)
+                                if(mask[k]!=-1 && mask[k]!=quint8(part.at(i+k))) break;
+                            if(k==mask.size()) return true;
+                        }
+                        return false;
+                    };
+                    if(contains(p.raw,payload?1:0,payload && !p.original?2:0) ||
+                       (p.original && contains(p.suffix,0,0)))return !ne;
+                    return ne && !p.original;
                 });
             }
         }else{
@@ -72,8 +79,8 @@ void Filter::parse(QString input) {
             require(key=="ADDR" || key=="EP" || key=="LEN" || key=="BYTES" || key=="SEQ" || key=="FRAME","未知字段 "+key);
             require(!(key=="ADDR" && n>127) && !(key=="EP" && n>15) && !(key=="FRAME" && n>2047),"数值超出范围");
             tests.append([=](const Packet&p){
-                qint64 value=key=="ADDR"?p.addr:key=="EP"?p.ep:key=="FRAME"?p.frame:key=="BYTES"?p.raw.size():
-                    (p.data() && p.raw.size()>=3?p.raw.size()-3:-1);
+                qint64 value=key=="ADDR"?p.addr:key=="EP"?p.ep:key=="FRAME"?p.frame:key=="BYTES"?p.wireSize():
+                    p.payloadSize();
                 if(key!="SEQ" && value<0) return false;
                 u64 x=key=="SEQ"?p.seq:u64(value);
                 if(op==">=") return x>=n;

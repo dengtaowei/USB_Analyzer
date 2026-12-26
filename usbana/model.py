@@ -11,6 +11,19 @@ class Packet(NamedTuple):
     raw: bytes
     speed: int = UNKNOWN
     rx_error: bool = False
+    # raw is a contiguous prefix only when sliced. Never glue a suffix to it.
+    original: int = 0
+    suffix: bytes = b""
+    packed_nak: bool = False
+
+    @property
+    def wire_size(self):
+        return self.original or len(self.raw)
+
+    @property
+    def omitted_payload(self):
+        """Missing payload only. Neither the PID nor the USB CRC is payload."""
+        return self.original - len(self.raw) - len(self.suffix) - 2 if self.original else 0
 
 
 class FilteredSpan(NamedTuple):
@@ -57,10 +70,31 @@ class Decoded(NamedTuple):
     ep: Optional[int] = None
     payload: Optional[bytes] = None
     frame: Optional[int] = None
+    inferred: bool = False  # token association outside the HS hardware time window
 
     @property
     def good(self):
-        return not self.packet.rx_error and self.check in ("OK", "NONE")
+        return not self.packet.rx_error and self.check in ("OK", "NONE", "PL_OK")
+
+    @property
+    def payload_length(self):
+        if self.packet.original:
+            return self.packet.original - 3
+        return None if self.payload is None else len(self.payload)
+
+    def retained_payload(self, offset, size):
+        """A known contiguous range at a payload offset, or None for a hole."""
+        length = self.payload_length
+        if length is None or min(offset, size) < 0 or offset + size > length:
+            return None
+        if not self.packet.original:
+            return self.payload[offset:offset + size]
+        if offset + size <= len(self.packet.raw) - 1:
+            return self.packet.raw[1 + offset:1 + offset + size]
+        start = length - len(self.packet.suffix)
+        if offset >= start:
+            return self.packet.suffix[offset - start:offset - start + size]
+        return None
 
 
 def gap_length(notice):

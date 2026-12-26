@@ -3,7 +3,7 @@ from typing import NamedTuple
 
 ALLOWED = {
     "pid": str, "token": str, "addr": int, "ep": int,
-    "length": int, "check": str, "rx_error": bool, "frame": int
+    "length": int, "check": str, "rx_error": bool, "inferred": bool, "frame": int
 }
 LIMITS = {"addr": 127, "ep": 15, "length": 65535, "frame": 2047}
 
@@ -17,15 +17,14 @@ class Rule(NamedTuple):
     def matches(self, event):
         values = dict(pid=event.pid, token=event.token, addr=event.addr, ep=event.ep,
                       check=event.check, rx_error=event.packet.rx_error, frame=event.frame,
-                      length=None if event.payload is None else len(event.payload))
+                      length=event.payload_length, inferred=event.inferred)
         for key, expected in self.terms:
             if values[key] is None or values[key] not in expected:
                 return False
         if self.pattern:
-            payload = event.payload
-            if payload is None or self.offset + len(self.pattern) > len(payload):
-                return False
-            return all(b is None or b == payload[self.offset+i] for i, b in enumerate(self.pattern))
+            payload = event.retained_payload(self.offset, len(self.pattern))
+            return payload is not None and all(
+                b is None or b == value for b, value in zip(self.pattern, payload))
         return True
 
 

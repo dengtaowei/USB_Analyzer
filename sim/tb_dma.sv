@@ -5,7 +5,7 @@ module tb_dma;
  wire push,active;
  wire [63:0] word;
  wire [31:0] dropped;
- stream_encoder enc(.clk(clk),.resetn(resetn),.dir(dir),.din(din),.nxt(nxt),
+ stream_encoder enc(.rules(512'd0),.clk(clk),.resetn(resetn),.dir(dir),.din(din),.nxt(nxt),
   .run(run),.listen(1'b1),.test_mode(1'b0),.full(full),.push(push),.active(active),
   .word(word),.dropped(dropped));
  always #5 clk=~clk;

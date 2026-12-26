@@ -42,7 +42,7 @@ if [[ ${1:-} == dma ]]; then
     fdtput -c "$dt" /reserved-memory/uba@38000000
     fdtput -t x "$dt" /reserved-memory/uba@38000000 reg 38000000 04000000
     fdtput "$dt" /reserved-memory/uba@38000000 no-map
-    extra=(-DUBA_DMA uba_live.c uba_pages.c)
+    extra=(-DUBA_DMA uba_live.c uba_policy.c uba_window.c uba_stats.c uba_pages.c uba_capture.c)
 fi
 arm-linux-gnueabihf-gcc -std=c11 -I. -O2 -Wall -Wextra -Werror -static -s upload.c uba_tx.c "${extra[@]}" -o uba-usb0
 arm-linux-gnueabihf-gcc -std=c11 -Os -I. -Wall -Wextra -Werror -s uan_snapshot.c -o uan-snapshot

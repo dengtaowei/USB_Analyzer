@@ -1,0 +1,13 @@
+{
+  "sof": true,
+  "lpm": true,
+  "in_nak": true,
+  "ping_nak": true,
+  "post_ms": 200,
+  "rules": [
+    {"action":"keep", "direction":"setup", "offset":4, "mask":4294967295, "value":1179648},
+    {"action":"trigger", "direction":"setup", "offset":6, "mask":65535, "value":18},
+    {"action":"keep", "direction":"setup", "offset":3, "mask":255, "value":3},
+    {"action":"trigger", "direction":"setup", "offset":2, "mask":4294967295, "value":512}
+  ]
+}

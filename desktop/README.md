@@ -2,14 +2,26 @@
 
 Windows 64 位版本使用 Qt 5.14.2、C++17 和系统 WinUSB。解压整个文件夹后打开 `UsbScope.exe`，保留同目录的 DLL、qt.conf 和 platforms。桌面程序运行不需要 Python、Wireshark 或 Qt Creator。
 
+## 事件与端点统计
+
+选择 FILTER，选择“枚举触发 · 前后窗口”，再点“编辑事件”。可选 1–4 步、地址、端点、方向、掩码窗口、次数、时间与动作。载荷窗口填十六进制，偏移填十进制，时间条件每毫秒 60000 拍。点“应用策略”后才可开始采集。选择“端点统计 · 100 ms”只上传统计。端点监视须指定总线地址、非零端点和方向。统计表显示最近 256 条。详见[事件说明](../docs/watch.md)。
+
+AI 联调新增 editor on/off、watchEvent、applyEvent、stats on/off。切换事件类型前要打开编辑器并显示匹配条件页。原 event 命令仍定位等时事件。动态更新和自动分段使用命令行。
+
 ## 抓包
 
 1. 领航者底板 USB_Slave Type-C 接 Windows。J4 USB3300 监听时 JP1 保持断开。重启前让 J4 模块两口都空置。等到监听器进入高速非驱动模式后再连接被测总线。
-2. 确认右上角已连接。选择 RAW 或 IDLE，设置时长上限。RAW 保留接收到的包，IDLE 由 PL 汇总稳定 SOF 和重复 LPM NYET。汇总的包无法逐个恢复。
-3. 单击“开始采集”或按 F5。要抓枚举，先开始再接被测设备。单击“停止”或按 F6 可提前结束，等待左下角显示“已保存”。停止会排空 DMA 和校验最后一个块，空闲时可能需要约一秒。RAW 时长上限 1 小时，IDLE 上限 12 小时，持续满负荷性能尚未验证。
-4. 默认自动保存到当前用户“文档”下的 `USB Scope`，可以用“保存位置”更改。每次生成一个新文件。仅收到完整结束块并校验成功后才将 `.partial` 改为 `.uba`。旧 PS 服务仅支持定时采集，桌面程序需要 CAP2 bit1 的 STOP 支持。请勿让多个程序同时占用 USB0。
+2. 确认右上角已连接。选 **RAW** 采集原包，或选 **FILTER** 再选预设。默认预设仅无损压缩 NAK 轮询。要保留 SOF 时序，请关闭 SOF 汇总。截短的长包只保留首尾各 14 字节载荷。详见[硬件策略](../docs/filter.md)。
+3. 单击“开始采集”或按 F5。要抓枚举，先开始再接被测设备。单击“停止”或按 F6 可提前结束，等待左下角显示“已保存”。停止会排空 DMA 和校验最后一个块，空闲时可能需要约一秒。RAW 时长上限 1 小时，FILTER 上限 12 小时，持续满负荷性能尚未验证。
+4. 默认自动保存到当前用户“文档”下的 `USB Scope`，可以用“保存位置”更改。每次生成一个新文件。仅收到完整结束块并校验成功后才将 `.partial` 改为 `.uba`。桌面程序需要 CAP2 bit1 的 STOP 支持，FILTER 还需 bit4，事件扩展另需 bit5。请勿让多个程序同时占用 USB0。
 
 ## 回放与 Filter
+
+显示过滤 `inferred` 只显示依靠上位机宽松时序推断令牌关联的包。分析器积压时可在录制结束后重新打开原始归档，离线回放不受实时队列长度限制。
+
+**枚举触发**　选 FILTER 和“枚举 · 读取描述符时触发”，再点开始。枚举时命中 `80 06` 的 SETUP 请求可触发保留，PL 从命中令牌起计时约一秒后停止。归档完成后用“定位触发 R1”查看前后包，或用显示过滤 `trigger` 只看当前页的触发令牌。多条规则从上到下首条生效。AI 联调依次用 `mode=filter`、`preset=enum`、`start`，结束后可用 `trigger` 定位。
+
+Qt 和命令行共用[预设表](../usbana/presets.json)，可直接编辑单行 JSON，开始采集后锁定。AI 联调通过 `hardware` 输入策略。下方 Filter 只筛选已采集的包。显示层可用 `check=PL_OK` 定位已截短的数据。PCAPNG 为截短包导出连续前缀并保留原长度。
 
 用 Ctrl+O 打开或拖入 UBA1、UBA2 文件。点击包行查看字段、关联的 Token 和 HEX。横轴为包的相对时间，图中为当前页符合过滤条件的包密度。点击图形跳到对应位置。时间单位为毫秒，Δ 是相邻原始包起始时刻的差值，单位为微秒。屏幕上的相邻行可能隔着被筛掉的包。
 
@@ -27,6 +39,40 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 | `bytes=1` | 包含 PID 在内共 1 字节 |
 
 显示过滤不改动归档。顶部累计统计包含整个会话，包列表按块边界分页，约 20 万包或 48 MiB 原始块一页。实时采集显示最新页，回放从首页开始，翻页后沿用过滤条件。Ctrl+E 仅导出当前页可见包为 USBLL PCAPNG。缺口和汇总不会被伪造为 USB 包。分析重点为包与相邻 Token 关联，尚未覆盖完整传输重组或全部 USB 类协议。
+
+## 等时分析
+
+1. 选 RAW，在插入设备前开始采集，等主机完成枚举再启动视频、录音或播放。为保护隐私，请把能还原音视频的原始归档留在受控目录。
+2. 点击“等时分析”或按 Ctrl+I。按设备地址、端点方向、接口和备用设置选择流。上面的页内分布对应原始包页，下面的等时统计跨越整个归档，不受当前包过滤条件影响。采集中约半秒刷新一次，停止后可定位和导出。
+3. 视频可选帧率、帧间隔和帧大小。音频可选总线采样率和服务间隔最大偏差。点击曲线定位到附近的事件，勾选“只看提示”可缩小范围。控制请求会显示在事件表中，部分关键控制会在曲线上用紫线标记。
+4. 双击一行或按“定位原始包”，程序清除包过滤、显示 SOF，切到起始包所在页。对于缺口，查看相邻的可见包。回到等时分析会保留选中项。用“导出 JSON”保存统计、按时间排序的事件、包号和曲线数据。报告不含音视频原始载荷。
+
+### 如何读结果
+
+- **共用传输层**按通过状态阶段的 EP0 请求解析配置和 SET_INTERFACE，按设备和方向分别组合每个服务周期内的事务。支持直连 FS/HS 归档和 HS 高带宽 PID 顺序。硬件监听仍按当前板卡的 HS 模式运行。端点描述符给出每个周期的上限，实际事务次数可以更少。等时传输不要求 ACK。只有在连续 SOF 下、同一活动端点两次观察之间推断缺少的服务机会。
+- **视频**用 FID、EOF、ERR 及可选 PTS、SCR 重组。MJPEG 检查首尾标记，已知尺寸的 YUY2 检查大小。完整帧只代表上述检查通过，未执行图像解码。帧率按连续有效 EOF 间隔计算。超过协商间隔 1.5 倍给出提示，自动曝光也可能造成长间隔。采集边界和损坏帧不参与跨段计算。只含 UVC 头的包与真正的 USB 零长包分开计数。
+- **音频**支持 UAC1 和 UAC2 Type I PCM，分别统计 IN、OUT、显式反馈，标出隐式反馈用途。按通道数乘子槽字节数换算采样帧。44.1 kHz 的正常变长包、一个采样帧的微调、启动零长包、运行零长包、正常长度的全零 PCM、未见调度、未见数据及校验异常分别处理。3 字节反馈按 10.14、4 字节按 16.16 解释。UAC2 采样率跟踪直连时钟源，未解析复杂选择器、倍频器和混音路径。设备级控制事件是同设备的上下文，不能单独证明信号路由。
+- **时基**音频曲线按约一秒的总线窗口统计，末尾短窗口单列。最大间隔偏差是相邻服务起始 Token 时间差与标称服务周期之差的绝对值最大值。总线采样率按连续 USB 周期计算，另一列按采集时钟实测。SOF ppm 只用于相对比较，不能据此确定 ADC 晶振误差。HS 微帧从观察到的帧号跳变起推算，未知时显示问号。
+- **可信度**缺失 SOF、序号跳变、复位、汇总区间和损坏事务会打断连续性。开启 SOF 汇总会省略部分 SOF，建议对时序分析使用 RAW。分析仪不能排除 PHY 漏收，也不能证明 OUT 数据已被设备播放。定位主机软件丢帧还需要对照驱动、V4L2 或 ALSA 记录。
+- **长录制**每次最多跟踪 128 条流，每条最多保留 4096 个事件（普通事件达到 3072 后给提示留空间）和最近约 8 千个曲线点。计数保持累加，省略量写入 JSON。分析不缓存完整媒体帧。原始文件仍随时间增长，请留足空间。
+
+### 中途抓包和自动化
+
+没有枚举时，回放后点击“指定端点…”加载 JSON 并重新分析。只对当前归档生效。以下是两个示例端点，按自己的抓包修改。endpoint 是十进制 bEndpointAddress，129 表示 EP1 IN，1 表示 EP1 OUT。interval 填描述符的 bInterval，max_packet 是单次事务上限，transactions 是每周期最多的事务数。手动配置无法证明何时启流，首批零长包标为未确认。
+
+```json
+[
+  {"kind":"UVC","address":7,"endpoint":129,"speed":"HS","interval":1,"max_packet":1020,"transactions":3,"encoding":"MJPEG","width":1280,"height":720,"frame_interval_100ns":333333},
+  {"kind":"UAC1","address":7,"endpoint":134,"speed":"HS","interval":4,"max_packet":196,"channels":1,"slot_bytes":2,"bits":16,"sample_rate":48000}
+]
+```
+
+也可选 UAC2、Feedback 或仅统计事务的 ISO。命令行和 GUI 共用同一分析器，报告在 `iso.streams`。以下命令在程序目录执行，输出需使用新文件名。
+
+```powershell
+.\UsbScope.exe --inspect example.uba --json analysis.json
+.\UsbScope.exe --inspect midstream.uba --streams endpoints.json --json manual.json
+```
 
 ## AI 联调
 
@@ -58,7 +104,9 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 
 命名管道 `UsbScope-UI-进程号` 每次连接传输一行 UTF-8 JSON，收到回复后再发下一条。协议版本为 2。只读请求有 `status`、`observe` 和兼容的 `snapshot`。动作请求可带 `guard` 和 `expect` 对象，分别逐字段校验操作前后的状态。带 `"frames":true` 时一并返回两张 Base64 PNG。动作失败时先检查 `error` 和 `review.failures`。
 
-可用操作包括 open（本地 .uba 绝对路径）、mode（raw 或 idle）、duration（秒）、start、stop、filter、reset、pid、addr、ep、sof（隐藏 SOF）、errors、follow、row（从 1 开始）、next 和 prev。参数 value 用字符串，布尔值为 on 或 off，筛选下拉框用星号恢复全部。
+可用操作包括 open（本地 .uba 绝对路径）、mode（raw 或 filter）、preset（poll、sof、idle、quiet、uvc、uac、enum、offset）、hardware、trigger、duration（秒）、start、stop、filter、reset、pid、addr、ep、sof（隐藏 SOF）、errors、follow、row（从 1 开始）、next 和 prev。参数 value 用字符串，布尔值为 on 或 off，筛选下拉框用星号恢复全部。
+
+等时调试操作包括 `streams on/off`、`stream N`、`metric N`、`warnings on/off`、`event N` 和 `locate`。编号从 1 开始。先读取 streamCount、streamKind、eventCount 和 eventSeq，再选择或定位。请用实际包号验证定位，分页会对齐归档块边界。
 
 ## 从源码构建
 
@@ -74,10 +122,14 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\desktop\build.ps
 
 | 模块 | 职责 |
 |---|---|
-| `protocol`、`filter` | 归档解析、包字段、显示过滤表达式 |
+| `protocol`、`metadata`、`filter` | 归档解析、事件校验、包字段和显示过滤表达式 |
+| `services` | 为 GUI 和命令行装配传输后端和每次会话的分析器 |
+| `analysis`、`analysisworker` | 解析器事件分发、独立实时队列、快照和异常隔离 |
 | `transport`、`session` | WinUSB、后台采集、文件生命周期和分页 |
 | `scope`、`packetview.h`、`theme.qss` | 主窗口与业务连接、模型与绘制、样式资源 |
 | `scopeagent` | 把控件和 USB 会话状态映射成可验证的联调动作 |
+| `iso/control`、`iso/engine` | EP0 配置、端点生存期、SOF、事务分组与采集边界 |
+| `iso/track`、`iso/report`、`iso/view` | 类协议统计、可复用报告、Qt 展示与原始包定位 |
 | `agent.cpp`、`agent/` | 通用调度、管道、动作标记、观察与比较、报告 |
 | `scope_mcp.py`、`Invoke-UsbScope.ps1` | 客户端适配与传输，不解析 USB 数据 |
 

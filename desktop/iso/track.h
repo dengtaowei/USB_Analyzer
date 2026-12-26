@@ -1,0 +1,51 @@
+#pragma once
+#include "iso.h"
+
+namespace uba::iso {
+struct Stamp {
+    u64 seq=0,tick=0,sof=0,slot=0;
+    int frame=-1,micro=-1;
+};
+struct Service {
+    Stamp at;
+    int tokens=0,packets=0;
+    u64 end=0;
+    int ids[3]={};
+    QByteArray payload;
+    QByteArray tail;
+    int logical=0;
+    bool sliced=false;
+    bool invalid=false;
+};
+struct Track {
+    int index=0;
+    u64 hz=0;
+    bool trusted=true,started=false,firstVideo=true;
+    Service batch;
+    Stamp prev,window,previousAudio;
+    u64 windowUnits=0,windowCount=0,previousSamples=0,windowEnd=0;
+    double windowJitterUs=0;
+    int lastFid=-1;
+    struct Frame {
+        Stamp start;
+        int fid=-1;
+        u64 bytes=0;
+        bool error=false,hasPts=false,hasScr=false;
+        u32 pts=0,scr=0;
+        int sof=0;
+        QByteArray prefix,tail;
+        bool sliced=false;
+    } video;
+    void event(Stream &s,const Stamp &at,QString code,double amount=0,QString note={},
+               bool warning=true,double delta=0,u64 end=0);
+    void service(Stream &s);
+    void cut(Stream &s,const Stamp &at,QString reason);
+    void finish(Stream &s);
+private:
+    void audio(Stream &s,const Service &b);
+    void uvc(Stream &s,const Service &b);
+    void endFrame(Stream &s,const Stamp &at,bool eof,u64 end=0);
+    void point(Stream &s,Point p);
+    void flushAudio(Stream &s);
+};
+}

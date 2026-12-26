@@ -46,6 +46,8 @@ def decode(packet, extended=False):
                                  addr=value & 127, ep=(value >> 7) & 15)
         return base
     if name in DATA:
+        if packet.original:
+            return Decoded(packet, name, "PL_OK")
         if len(raw) < 3:
             return Decoded(packet, name, "BAD_LENGTH")
         payload = raw[1:-2]
@@ -87,7 +89,7 @@ class TokenTracker:
             # Conservative maximum from previous SOP. Includes previous packet
             # transmission and bit-stuffing. Do not join across long idle periods.
             rate = 480 if packet.speed == HS else 12
-            bound_us = (10 * len(prev.packet.raw) + rate - 1) // rate + (3 if rate == 480 else 20)
+            bound_us = (10 * prev.packet.wire_size + rate - 1) // rate + (3 if rate == 480 else 20)
             adjacent = (packet.ticks - prev.packet.ticks) * 1000000 <= self.hz * bound_us
             after_token = prev is tok
             data = after_token and decoded.pid in DATA and tok.pid != "PING"
@@ -96,7 +98,10 @@ class TokenTracker:
                          (not after_token and prev.pid in DATA and decoded.pid in HANDSHAKES and
                           (tok.pid == "OUT" or decoded.pid == "ACK")))
             if adjacent and (data or handshake):
-                decoded = decoded._replace(token=tok.pid, token_seq=tok.packet.seq,
+                dt = packet.ticks - prev.packet.ticks - (0 if after_token else prev.packet.wire_size)
+                inferred = (prev.inferred or packet.speed != HS or self.hz != 60000000 or
+                            not (8 if after_token else 4) <= dt <= 64)
+                decoded = decoded._replace(token=tok.pid, token_seq=tok.packet.seq, inferred=inferred,
                                            addr=tok.addr, ep=tok.ep)
                 if data and decoded.good:
                     self.pending = tok

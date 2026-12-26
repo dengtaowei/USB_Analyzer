@@ -16,5 +16,5 @@ class Writer:
     def write(self, packet):
         ns = (packet.ticks * 1000000000 + self.hz//2) // self.hz
         n = len(packet.raw)
-        head = struct.pack("<IIIII", 0, ns >> 32, ns & 0xffffffff, n, n)
+        head = struct.pack("<IIIII", 0, ns >> 32, ns & 0xffffffff, n, packet.wire_size)
         _block(self.out, 6, head + packet.raw + bytes(-n % 4))

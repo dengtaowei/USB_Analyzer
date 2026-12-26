@@ -1,5 +1,8 @@
 // Navigator USB analyzer. UBA_DMA enables the AXI HP0 stream alongside BRAM.
 module usb_analyzer(
+`ifdef UBA_DMA
+ input WATCH_IN, output WATCH_OUT,
+`endif
  input ULPI_CLK, ULPI_DIR, ULPI_NXT, output ULPI_RESET, ULPI_STP,
  inout ULPI_D0,ULPI_D1,ULPI_D2,ULPI_D3,ULPI_D4,ULPI_D5,ULPI_D6,ULPI_D7,
  input sys_clk,
@@ -118,7 +121,7 @@ assign irq=1'b0;
   if(!resetn) begin
    state<=IDLE; wr<=0; remain<=0; control<=1;
 `ifdef UBA_DMA
-   dma_ctrl<=0; consumer<=0;
+   dma_ctrl<=0; consumer<=0; filter_cfg<=0; watch_cfg<=0; generation<=0;
 `endif
    resp<=0; rd<=0; id<=0; wd<=0; addr<=0; bad<=0;
   end else case(state)
@@ -139,9 +142,21 @@ assign irq=1'b0;
     state<=RESP;
     if(bad || addr[1:0]!=0) resp<=2;
 `ifdef UBA_DMA
+    else if(wr && addr[31:8]==24'h43d401 && addr[7:2]<48 && generation==acknowledged)
+        watch_cfg[addr[7:2]*32+:32]<=wd;
+    else if(wr && addr==32'h43d401c0 && generation==acknowledged && wd!=0)
+        generation<=wd;
+    else if(!wr && addr==32'h43d401c0) rd<=acknowledged;
+    else if(!wr && addr==32'h43d401c8) rd<=applied;
+    else if(!wr && addr==32'h43d401c4) rd<=32'h45565432;
+    else if(!wr && addr[31:6]==(32'h43d40200>>6)) rd<=watch_status[addr[5:2]*32+:32];
     else if(wr && addr==32'h43d40040 && wd<=5 &&
         (wd[2:1]==dma_ctrl[2:1] || (!wd[0] && !dma_ctrl[0] && !dma_status[0])))
         dma_ctrl<=wd[2:0];
+    else if(wr && !dma_ctrl[0] && !dma_status[0] && addr==32'h43d40074 && wd[31:11]==0)
+        filter_cfg[10:0]<=wd[10:0];
+    else if(wr && !dma_ctrl[0] && !dma_status[0] && addr[31:6]==(32'h43d400c0>>6))
+        filter_cfg[11+addr[5:2]*32+:32]<=wd;
     else if(wr && addr==32'h43d40044 && (wd-consumer)<=(producer-consumer)) consumer<=wd;
     else if(addr==32'h43d40004 && !dma_ctrl[0] && !dma_status[0] && wr && wd[31:5]==0 && (wd[1:0]!=3 || wd==11)) control<=wd[4:0];
 `else
@@ -149,6 +164,7 @@ assign irq=1'b0;
 `endif
     else if(!wr && addr[31:17]==(32'h43d60000>>17)) state<=ADDR;
 `ifdef UBA_DMA
+    else if(!wr && addr[31:6]==(32'h43d400c0>>6)) rd<=filter_cfg[11+addr[5:2]*32+:32];
     else if(!wr && addr[31:7]==(32'h43d40000>>7)) case(addr[6:2])
 `else
     else if(!wr && addr[31:6]==(32'h43d40000>>6)) case(addr[5:2])
@@ -174,11 +190,12 @@ assign irq=1'b0;
       20: rd<=dma_status;
       21: rd<=lost;
       22: rd<=32'h444d4131;
-      23: rd<=32'h49444c31; // IDL1
       24: rd<=observed[31:0];
       25: rd<=observed[63:32];
       26: rd<=filtered[31:0];
       27: rd<=filtered[63:32];
+      28: rd<=32'h46494c54; // FILT
+      29: rd<={21'd0,filter_cfg[10:0]};
 `endif
      default: rd<=0;
     endcase

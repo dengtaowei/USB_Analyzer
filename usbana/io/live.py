@@ -4,6 +4,9 @@ import time
 import zlib
 from contextlib import ExitStack
 from . import blocks
+from .commands import plan
+from ..core.trigger import TriggerTracker
+from ..hardware import BANK_BYTES, EDIT_OFFSET, effects
 from .transport import read_exact as _exact, send_request, REQUEST, REPLY
 from ..model import Packet, FilteredSpan, gap_length
 
@@ -24,31 +27,34 @@ class Tail:
                 return self.stream.read(n)
 
 
-def record(link, target, run, ms, test=False, observer=None, profile="raw"):
-    if profile not in ("raw", "idle") or (test and profile != "raw"):
-        raise ValueError("choose raw or idle, selftest requires raw")
-    idle = profile == "idle"
-    limit = 43200000 if idle else 3600000
-    if not 0 < run < 2**64 or not 100 <= ms <= limit:
-        raise ValueError("need a positive run ID and 100..%d ms" % limit)
+def record(link, target, run, ms, test=False, observer=None, profile=None, bank=None, updates=None):
+    capture = plan(run, ms, test, profile, bank)
+    v2 = capture.version[1] == 2
+    allowed = capture.effects
+    trigger = TriggerTracker(capture.version[1], allowed.triggers, allowed.watch, capture.response)
     if target.exists():
         raise FileExistsError(str(target))
     temp = target.with_name(target.name + ".partial")
-    if idle:
-        send_request(link, REQUEST.pack(b"CAP2", 0, 0))
-        tag, err, caps = REPLY.unpack(_exact(link, REPLY.size))
-        if tag != b"CAP2" or err or not (caps & 1):
-            raise ValueError("board does not support REC2 idle filtering")
+    capture.negotiate(link)
     index = total = 0
-    version = (b"UBA2", 2) if idle else (b"UBA1", 1)
     packets = gaps = missing = filtered = sof = lpm = ranges = 0
+    sliced = omitted = compact = 0
     expected, prev = 1, None
 
     def account(r):
         nonlocal expected, prev, packets, gaps, missing, filtered, sof, lpm, ranges
+        nonlocal sliced, omitted, compact
         if r.seq != expected:
             raise ValueError("undeclared sequence change at %d" % expected)
+        if trigger.feed(r, expected, prev):
+            return
         if isinstance(r, Packet):
+            if (r.original and not allowed.sliced) or (r.packed_nak and not allowed.packed_nak):
+                raise ValueError("unexpected FILTER response")
+            compact += int(r.packed_nak)
+            if r.original:
+                sliced += 1
+                omitted += r.omitted_payload
             if prev is not None and r.ticks < prev:
                 raise ValueError("timestamp went backwards at %d" % expected)
             if test and (r.raw != b"\xd2" or r.rx_error or
@@ -57,13 +63,17 @@ def record(link, target, run, ms, test=False, observer=None, profile="raw"):
             packets += 1
             expected += 1
             prev = r.ticks
+        elif r.reason == "mark" and trigger.pending:
+            return
         elif r.reason == "gap":
             lost = gap_length(r)
             expected += lost
             missing += lost
             gaps += 1
-        elif idle and isinstance(r.detail, FilteredSpan):
+        elif v2 and isinstance(r.detail, FilteredSpan):
             span = r.detail
+            if (span.sof and not allowed.sof) or (span.lpm_nyet and not allowed.lpm):
+                raise ValueError("unexpected filtered interval for this capture policy")
             if prev is not None and r.ticks < prev:
                 raise ValueError("filtered interval out of order")
             prev = span.last_tick
@@ -79,27 +89,31 @@ def record(link, target, run, ms, test=False, observer=None, profile="raw"):
         if observer is not None:
             observers = observer if isinstance(observer, tuple) else (observer,)
             for item in observers:
-                stack.enter_context(item.follow(temp, idle=idle))
+                stack.enter_context(item.follow(temp, v2=v2))
         start = time.monotonic()
-        send_request(link, REQUEST.pack(b"TST1" if test else b"REC2" if idle else b"REC1", ms, run))
+        send_request(link, capture.request)
         while True:
             if time.monotonic() - start > ms / 1000 + 20:
                 raise ValueError("no final DMA block before deadline")
-            tag, err, n = REPLY.unpack(_exact(link, REPLY.size))
-            if tag != (b"BLK2" if idle else b"BLK1") or err:
-                raise ValueError("DMA response %r, board errno %d" % (tag, err))
+            if updates is not None:
+                edit = updates()
+                if edit is not None:
+                    if not bank or len(edit)!=BANK_BYTES or edit[:EDIT_OFFSET]!=bank[:EDIT_OFFSET] or effects(edit).watch!=allowed.watch:
+                        raise ValueError("only watch steps can change during capture")
+                    send_request(link, REQUEST.pack(b"EDIT",ms,run)+edit)
+            n = capture.block_length(link)
             if n == 0:
                 continue  # heartbeat on an idle bus
             if not blocks.HEADER.size <= n <= blocks.BLOCK_SIZE or n % 8:
                 raise ValueError("invalid DMA block length")
             buf = _exact(link, n)
             h = blocks.HEADER.unpack_from(buf)
-            if (h[:6] != version + (64, run, index, 60000000)
+            if (h[:6] != capture.version + (64, run, index, 60000000)
                     or h[6] != n - 64 or h[-2] & ~blocks.LAST
-                    or (not idle and zlib.crc32(buf[64:], zlib.crc32(buf[:60])) != h[-1])):
+                    or (not v2 and zlib.crc32(buf[64:], zlib.crc32(buf[:60])) != h[-1])):
                 raise ValueError("bad framing, sequence or CRC at DMA block %d" % index)
             # For a long capture validate incrementally, with no second disk pass.
-            if idle:
+            if v2:
                 for r in blocks.decode_block(buf[:64], buf[64:])[4]:
                     account(r)
             stream.write(buf)
@@ -110,10 +124,11 @@ def record(link, target, run, ms, test=False, observer=None, profile="raw"):
             if h[-2] & blocks.LAST:
                 break
         seconds = time.monotonic() - start
-        if not idle:
+        if not v2:
             stream.seek(0)
             for r in blocks.read(stream).records:
                 account(r)
+        trigger.finish()
         if test and not packets:
             raise ValueError("empty test stream")
     if os.name == "nt":
@@ -124,8 +139,13 @@ def record(link, target, run, ms, test=False, observer=None, profile="raw"):
     result = dict(run=run, source="selftest" if test else "J4", blocks=index, bytes=total,
                 packets=packets, gap_events=gaps, dropped_packets=missing,
                 capture_ms=ms, transfer_s=round(seconds, 4))
-    if idle:
-        result.update(profile=profile, filtered_packets=filtered, filtered_spans=ranges,
+    if v2:
+        result.update(profile=capture.profile, filtered_packets=filtered, filtered_spans=ranges,
                       sof_folded=sof, lpm_nyet_groups_folded=lpm,
-                      accounted_packets=packets+filtered+missing)
+                      accounted_packets=packets+filtered+missing+trigger.metadata.get("stats_only_packets",0),
+                      sliced_packets=sliced, omitted_payload_bytes=omitted,
+                      packed_nak_pairs=compact, hardware=capture.request[REQUEST.size:].hex())
+    result.update(trigger.metadata)
+    if trigger.event:
+        result["trigger"] = trigger.event
     return result
