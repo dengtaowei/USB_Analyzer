@@ -22,7 +22,7 @@ try {
         if ($LASTEXITCODE) { throw 'Build failed' }
     }
     Copy-Item -LiteralPath "bin\UsbScope.exe","$PSScriptRoot\Invoke-UsbScope.ps1","$PSScriptRoot\scope_mcp.py" -Destination $dest -Force
-    foreach ($name in 'Qt5Core','Qt5Gui','Qt5Widgets','Qt5Network') {
+    foreach ($name in 'Qt5Core','Qt5Gui','Qt5Widgets','Qt5Network','Qt5Concurrent') {
         Copy-Item -LiteralPath "$QtBin\$name.dll" -Destination $dest -Force
     }
     foreach ($name in 'libgcc_s_seh-1','libstdc++-6','libwinpthread-1') {

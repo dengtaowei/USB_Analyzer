@@ -18,6 +18,7 @@ struct Service {
     bool invalid=false;
 };
 struct Track {
+    RowIndex<Period> *periods=nullptr;
     int index=0;
     u64 hz=0;
     bool trusted=true,started=false,firstVideo=true;

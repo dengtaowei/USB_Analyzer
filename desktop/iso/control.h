@@ -1,5 +1,6 @@
 #pragma once
 #include "iso.h"
+#include "../controlpipe.h"
 #include <functional>
 #include <QSet>
 
@@ -16,11 +17,6 @@ public:
     void feed(const Packet &p);
     void reset(bool forget);
 private:
-    struct Request {
-        int type=0,request=0,value=0,index=0,size=0,next=Data1;
-        u64 seq=0,tick=0;
-        QByteArray body;
-    };
     struct Config {
         QVector<Format> endpoints;
         QMap<int,QPair<int,int>> dimensions;
@@ -33,8 +29,7 @@ private:
         QMap<int,QByteArray> commits;
         QMap<int,int> rates,clocks;
     };
-    Packet data;
-    QMap<int,Request> pending;
+    ControlPipe pipe;
     QMap<int,Device> devices;
     static Config parse(const QByteArray &body,int addr,int speed);
     void apply(int addr,int speed,const Request &r);

@@ -9,13 +9,14 @@
 #include <thread>
 
 namespace uba {
-struct Bookmark {qint64 offset; Decoder state;};
+struct Bookmark {qint64 offset; Decoder state; u64 trailingNak=0;};
 struct Job {
     QString path;
     int ms=0; // 0 = replay
     CapturePolicy policy{};
 };
 struct Update {
+    u64 trailingNak=0;
     QVector<Packet> rows;
     Stats stats;
     int page=0, percent=0, analysisPeak=0;
@@ -34,6 +35,7 @@ public:
     int pages() const { return marks.size(); }  // after final update
     int pageFor(u64 seq) const;
     QVector<Packet> readPage(int i) const;
+    u64 trailingNak(int page) const{return marks.at(page).trailingNak;}
     const Job job;
 private:
     void work();

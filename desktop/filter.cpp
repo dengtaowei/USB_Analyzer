@@ -3,7 +3,16 @@
 #include <QSet>
 
 namespace uba {
-bool Filter::accepts(const Packet &p) const {
+bool Filter::accepts(const QVector<Packet> &page,int index,u64 trailingNak) const {
+    const auto &p=page.at(index);
+    if(hideNak && !p.bad()){
+        if(trailingNak && p.seq>=trailingNak)return false;
+        // Look at unfiltered neighbours, even if the PID selector excludes NAK.
+        for(int j=index;j<page.size() && j<=index+2;++j){
+            auto start=page[j].nakStart();
+            if(start && start<=p.seq)return false;
+        }
+    }
     if((hideSof && p.pid==Sof) || (errors && !p.bad()) || (pid!=-1 && p.pid!=pid) ||
        (addr!=-1 && p.addr!=addr) || (ep!=-1 && p.ep!=ep)) return false;
     for(const auto &term:tests) if(!term(p)) return false;
@@ -27,6 +36,13 @@ void Filter::parse(QString input) {
         require(m.hasMatch(),"无法识别条件 "+term);
         auto key=m.captured(1),op=m.captured(2),val=m.captured(3);
         bool ne=op=="!=";
+        if(key=="DIRECTION"){
+            require((op=="=" || op=="==" || ne) && (val=="IN" || val=="OUT"),"方向应为 IN 或 OUT");
+            tests.append([=](const Packet &p){
+                return p.token>=0 && ((p.token==In)==(val=="IN"))!=ne;
+            });
+            continue;
+        }
         if(key=="PID" || key=="TOKEN" || key=="HEX" || key=="DATA" || key=="REQ" || key=="CHECK"){
             require(op=="=" || op=="==" || ne,"此字段只支持 = 或 !=");
             if(key=="PID" || key=="TOKEN"){

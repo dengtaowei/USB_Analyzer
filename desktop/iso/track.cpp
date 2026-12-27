@@ -108,6 +108,8 @@ void Track::flushAudio(Stream &s){
     double jitter=windowCount>1?windowJitterUs/1000.:-1.;
     point(s,{window.seq,window.tick,rate,jitter,true,double(windowUnits)});
     bool partial=windowCount*s.fmt.period()<u64(s.fmt.quantum());
+    if(periods)periods->append({window.seq,windowEnd,window.tick,qMax(previousAudio.tick,window.tick)-window.tick,
+        s.fmt.addr,s.fmt.endpoint,partial?"AUDIO_PARTIAL":"AUDIO_WINDOW",rate});
     event(s,window,partial?"AUDIO_PARTIAL":"AUDIO_WINDOW",rate,
           QString("%1 周期 · %2 采样帧 · ").arg(windowCount).arg(windowUnits)+
           (windowCount>1?QString("最大偏差 %1 μs").arg(windowJitterUs,0,'f',2):"间隔不足"),false,0,windowEnd);
@@ -141,8 +143,8 @@ void Track::audio(Stream &s,const Service &b){
         s.busTicks+=a.slot-previousAudio.slot;
         s.rateUnits+=previousSamples;
     }
-    previousAudio=a;previousSamples=count;
     if(window.seq && a.slot-window.slot>=u64(s.fmt.quantum()))flushAudio(s);
+    previousAudio=a;previousSamples=count;
     if(!window.seq)window=a;
     s.samples+=count;windowUnits+=count;windowCount++;windowEnd=b.end;
 }
@@ -156,15 +158,18 @@ void Track::endFrame(Stream &s,const Stamp &at,bool eof,u64 end){
     if(f.hasScr)note+=QString("   SCR %1 / %2").arg(f.scr).arg(f.sof);
     bool jpeg=s.fmt.encoding=="MJPEG";
     const int before=s.events.size();
+    QString frameCode;
     bool broken=jpeg && (f.prefix!=QByteArray::fromHex("ffd8") || !f.tail.contains(QByteArray::fromHex("ffd9")));
     if(s.fmt.encoding=="YUY2" && s.fmt.width && s.fmt.height)
         broken=f.bytes!=u64(s.fmt.width)*s.fmt.height*2;
     if(!eof || !f.bytes || (firstVideo && broken) || (jpeg && broken && f.sliced && !f.error)){
         s.partial++;
+        frameCode="FRAME_PARTIAL";
         event(s,f.start,"FRAME_PARTIAL",f.bytes,note,true,0,end);
         window={};
     }else if(f.error || broken){
         s.damaged++;
+        frameCode="FRAME_ERROR";
         event(s,f.start,"FRAME_ERROR",f.bytes,note,true,0,end);
         window={};
     }else{
@@ -179,9 +184,12 @@ void Track::endFrame(Stream &s,const Stamp &at,bool eof,u64 end){
         }
         bool slow=s.fmt.frame100ns && ms>s.fmt.frame100ns*0.00015;
         if(slow)s.slow++;
+        frameCode=slow?"FRAME_LONG":"FRAME";
         event(s,f.start,slow?"FRAME_LONG":"FRAME",f.bytes,note,slow,ms,end);
         window=at;
     }
+    if(periods)periods->append({f.start.seq,end,f.start.tick,qMax(at.tick,f.start.tick)-f.start.tick,
+        s.fmt.addr,s.fmt.endpoint,frameCode,double(f.bytes)});
     if(s.events.size()>before){
         auto &ev=s.events.last();
         ev.fid=f.fid;ev.endTick=at.tick;

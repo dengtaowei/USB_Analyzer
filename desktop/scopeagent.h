@@ -5,14 +5,27 @@
 // Explicit view ports. No decoder, archive, USB, or private window access.
 struct ScopeControls {
     QPushButton *start,*stop,*open,*reset,*previous,*next,*toggle,*report;
-    QPushButton *streams,*locate,*trigger,*editor,*applyEvent,*stats,*bus;
+    QPushButton *streams,*locate,*trigger,*editor,*applyEvent,*stats,*bus,*traffic;
+    QLineEdit *trafficQuery;
+    QPushButton *trafficJump;
+    QPushButton *transaction,*related;
+    QComboBox *protocolMode;
+    QCheckBox *protocolNak,*protocolFold;
+    QPushButton *timing,*fit,*zoom;
+    std::function<quint64()> plotSpan;
+    std::function<int()> relatedMode;
+    QTableWidget *protocolGrid;
+    QPushButton *protocolBack;
+    QSpinBox *protocolPage;
+    std::function<bool()> protocolSearching;
+    std::function<quint64()> trafficSeq;
     QComboBox *event;
     QComboBox *stream,*metric;
     QCheckBox *warnings;
     QTableView *events;
     QComboBox *speed,*mode,*presets,*pid,*address,*endpoint;
     QSpinBox *duration;
-    QCheckBox *hideSof,*errors,*follow;
+    QCheckBox *hideSof,*hideNak,*errors,*follow;
     QLineEdit *filter,*hardware;
     QTableView *packets;
     QTextBrowser *details,*bytes;

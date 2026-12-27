@@ -10,6 +10,11 @@ import unittest
 from usbana.io.blocks import blocks
 from usbana.model import Capture, FilteredSpan, HS, Notice, Packet
 
+if __package__:
+    from .test_iso import Wire, data, token
+else:
+    from test_iso import Wire, data, token
+
 EXE = Path(os.environ.get("USB_SCOPE_EXE", Path(__file__).resolve().parents[1] / "build/qt/UsbScope/UsbScope.exe"))
 
 
@@ -44,6 +49,110 @@ class DesktopTest(unittest.TestCase):
         r = self.inspect()
         self.assertEqual([r[k] for k in ("packets","filtered","lost","total","errors","matches")],
                          [5,4,2,11,1,4])
+
+    def test_hide_nak_transactions(self):
+        raw = "6983e0 5a b483e0 5a e183e0 c3616263b6a8 5a e183e0 c3616263b6a8 d2 6983e0 1e 5a"
+        packets = [Packet(i,20*i,bytes.fromhex(v),HS) for i,v in enumerate(raw.split(),1)]
+        self.path.write_bytes(b"".join(blocks(Capture(1,60000000,packets,1))))
+        r = self.inspect("--hide-nak")
+        self.assertEqual((r["packets"],r["matches"],r["traffic"]["naks"]),(13,6,3))
+
+    def test_transaction_pages_and_packet_filters_are_independent(self):
+        packets = (Packet(i, 20*i, b"\x69\x83\xe0" if i%2 else b"\x5a", HS)
+                   for i in range(1, 10201))
+        self.path.write_bytes(b"".join(blocks(Capture(1,60000000,packets,1))))
+        for page in (0, 16, 19, 20):
+            r = self.inspect("--hide-nak", "--protocol-page", str(page))
+            t = r["traffic"]
+            self.assertEqual((r["matches"], t["transactionCount"], t["page"]), (0,5100,page))
+            entries = t["transactions"]
+            self.assertEqual(len(entries), max(0, min(256, 5100-page*256)))
+            if entries:
+                self.assertEqual(entries[0]["first"], str(512*page+1))
+                self.assertEqual(entries[-1]["last"], str(min(10200,512*(page+1))))
+                self.assertEqual(entries[0]["reply"], "NAK")
+            (self.folder/"result.json").unlink()
+
+    def test_hide_nak_across_pages(self):
+        # 2046 fixed size entries per block. The next block opens a new page.
+        boundary = 2046 * 98
+        def rows():
+            for i in range(1,boundary):
+                yield Packet(i,20*i,b"\xd2",HS)
+            for i,v in enumerate(("e183e0","c3616263b6a8","5a","6983e0","1e"),boundary):
+                yield Packet(i,20*i,bytes.fromhex(v),HS)
+        self.path.write_bytes(b"".join(blocks(Capture(1,60000000,rows(),1))))
+        r = self.inspect("--hide-nak","--filter","pid=OUT","--query","pid == NAK && direction == OUT")
+        self.assertEqual((r["pages"],r["matches"]),(2,0))
+        self.assertEqual(r["query"]["count"],1)
+        self.assertEqual(r["query"]["rows"][0]["first"],str(boundary+2))
+        (self.folder/"result.json").unlink()
+        self.assertEqual(self.inspect("--hide-nak","--page","1")["matches"],2)
+
+    def test_fold_global_query(self):
+        raw = "6983e0 5a 6983e0 5a 6983e0 1e 6983e0 5a"
+        packets = [Packet(i,20*i,bytes.fromhex(v),HS) for i,v in enumerate(raw.split(),1)]
+        self.path.write_bytes(b"".join(blocks(Capture(1,60000000,packets,1))))
+        r = self.inspect("--fold-nak","--query","transaction.reply == NAK && transaction.duration < 1us")
+        self.assertEqual([e["nakCount"] for e in r["query"]["rows"]], [2,1])
+        self.assertEqual(r["query"]["rows"][0]["spanTicks"],60)
+        self.assertEqual(r["traffic"]["transactionCount"],4)
+
+    def query_trace(self, rows, expr):
+        self.path.write_bytes(b"".join(blocks(Capture(1, 60000000, rows, 1))))
+        result = self.inspect("--query", expr)
+        (self.folder/"result.json").unlink()
+        self.assertFalse(result.get("analysis_warnings"))
+        self.assertEqual((result["errors"], result["gaps"]), (0, 0))
+        return result
+
+    def test_bus_candidate_arrival_order_preserves_bot(self):
+        w = Wire()
+        w.t = 1000000
+        w.control(128, 6, 512, 0, bytes.fromhex(
+            "0902200001010080320904000002080650000705810200020007050102000200"))
+        w.control(0, 9, 1, 0)
+        split = len(w.rows)
+        w.service(bytes.fromhex("555342430100000000000000000006")+bytes(16), endpoint=1)
+        w.put(b"\xd2")
+        w.service(bytes.fromhex("55534253010000000000000000"))
+        w.put(b"\xd2")
+        for pos in (0, split, len(w.rows)):
+            marks = [Notice(pos+1, 220000, "mark", "BUS 1 10000 220000 25"),
+                     Notice(pos+1, 700000, "mark", "BUS 1 10000 700000 24")]
+            r = self.query_trace(w.rows[:pos]+marks+w.rows[pos:], "scsi.opcode == TEST_UNIT_READY")
+            self.assertEqual((r["busEvents"], r["traffic"]["commands"], r["query"]["count"]), (1, 1, 1))
+
+    def test_control_stall_keeps_setup_and_owner(self):
+        w = Wire()
+        w.put(token(0x2d, 3))
+        w.put(data(0xc3, bytes.fromhex("8006000100001200")))
+        w.put(b"\xd2")
+        w.put(token(0x69, 3))
+        w.put(b"\x1e")
+        r = self.query_trace(w.rows, "control.request == GET_DESCRIPTOR && control.status == STALL")
+        self.assertEqual((r["traffic"]["controls"], r["traffic"]["failedControls"]), (0, 1))
+        self.assertEqual(r["query"]["count"], 1)
+        self.assertEqual(r["query"]["rows"][0]["owner"], "1")
+        self.assertEqual([t["owner"] for t in r["traffic"]["transactions"]], ["1", "1"])
+
+    def test_partial_bulk_join_retains_last_nak(self):
+        w = Wire()
+        w.control(128, 6, 512, 0, bytes.fromhex(
+            "0902200001010080320904000002ff0000000705810200020007050102000200"))
+        w.control(0, 9, 1, 0)
+        w.service(bytes(512))
+        w.t += 500
+        w.put(b"\xd2")
+        w.service(None)
+        w.put(b"\x5a")
+        transfer = self.query_trace(w.rows, "transfer.nak_count >= 1")["query"]["rows"][0]
+        nak = self.query_trace(w.rows, "transfer.nak_count >= 1 && transaction.reply == NAK")["query"]["rows"][0]
+        self.assertEqual((transfer["last"], transfer["bytes"], transfer["nakCount"]), ("20", 512, 1))
+        self.assertEqual((nak["owner"], nak["last"]), (transfer["owner"], transfer["last"]))
+
+    def test_invalid_query_units(self):
+        self.inspect("--query","transfer.duration > 12bytes",error=True)
 
     def test_control_payload_and_usbll(self):
         r = self.inspect("--filter", "token=SETUP data=80:06:??:01 len>=8", "--export", str(self.pcap))

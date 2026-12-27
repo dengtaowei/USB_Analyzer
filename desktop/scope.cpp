@@ -7,6 +7,7 @@
 #include "iso/view.h"
 #include "session.h"
 #include "services.h"
+#include "trafficview.h"
 #include "filter.h"
 #include <QtWidgets>
 #include <algorithm>
@@ -49,6 +50,10 @@ class Scope final:public QMainWindow {
     StreamView *streams=new StreamView;
     std::shared_ptr<iso::Analyzer> streamAnalyzer;
     iso::Snapshot streamData;
+    std::shared_ptr<Traffic> traffic;
+    TrafficView *trafficView=new TrafficView;
+    QPushButton *trafficToggle=button("协议分析");
+    QPushButton *transaction=button("查看事务");
     QComboBox *speed=new QComboBox,*mode=new QComboBox,*pid=new QComboBox,*addr=new QComboBox,*ep=new QComboBox;
     QSpinBox *duration=new QSpinBox;
     QLineEdit *expr=new QLineEdit;
@@ -60,6 +65,7 @@ class Scope final:public QMainWindow {
     QTableWidget *statTable=new QTableWidget;
     void showSnapshots();
     QCheckBox *hide=new QCheckBox("隐藏 SOF"),*onlyBad=new QCheckBox("仅异常"),*follow=new QCheckBox("跟随");
+    QCheckBox *hideNak=new QCheckBox("隐藏 NAK 事务");
     QPushButton *go=button("▶  开始采集","go"),*stop=button("■  停止","stop"),*open=button("打开归档"),
         *save=button("导出 PCAPNG"),*folder=button("保存位置"),*prev=button("‹"),*next=button("›"),
         *copy=button("复制 HEX","link"),*agentToggle=button("AI 联调","agent"),*reset=button("重置"),
@@ -76,7 +82,7 @@ class Scope final:public QMainWindow {
     QProgressBar *progress=new QProgressBar;
     QTimer filterTimer;
     QElapsedTimer elapsed;
-    std::unique_ptr<Session> session;
+    std::shared_ptr<Session> session;
     QString dir,current,lastInfo;
     Stats stats;
     int currentPage=0,pageCount=0;
@@ -158,6 +164,8 @@ void Scope::layoutUi(){
     tools->addWidget(text("模式","hint"));tools->addWidget(mode);
     tools->addWidget(text("时长上限","hint"));tools->addWidget(duration);
     tools->addWidget(clock);tools->addStretch();
+    trafficToggle->setCheckable(true);trafficToggle->setShortcut(QKeySequence("Ctrl+T"));
+    trafficToggle->setToolTip("传输、事务与设备描述符   Ctrl+T");tools->addWidget(trafficToggle);
     busToggle->setCheckable(true);
     busToggle->setToolTip("Reset、Suspend、Resume 与高速接收盲区   Ctrl+B");
     busToggle->setShortcut(QKeySequence("Ctrl+B"));tools->addWidget(busToggle);
@@ -247,16 +255,25 @@ void Scope::layoutUi(){
     connect(tips,&QPushButton::clicked,this,&Scope::help);
     connect(reset,&QPushButton::clicked,this,[=]{
         pid->setCurrentIndex(0);addr->setCurrentIndex(0);ep->setCurrentIndex(0);
-        expr->clear();onlyBad->setChecked(false);hide->setChecked(true);refilter();
+        expr->clear();onlyBad->setChecked(false);hide->setChecked(true);hideNak->setChecked(false);refilter();
     });
     filters->addWidget(text("FILTER","tag"));filters->addWidget(expr,1);filters->addWidget(tips);
     filters->addWidget(pid);filters->addWidget(addr);filters->addWidget(ep);
-    filters->addWidget(hide);filters->addWidget(onlyBad);filters->addWidget(reset);
+    hideNak->setToolTip("隐藏 IN → NAK、PING → NAK、OUT → DATA → NAK。保留未配对的 NAK 和异常包。仅影响显示及按显示导出。");
+    filters->addWidget(hide);filters->addWidget(hideNak);filters->addWidget(onlyBad);filters->addWidget(reset);
     auto split=new QSplitter;split->setHandleWidth(9);split->setChildrenCollapsible(false);
     auto left=new QWidget;auto list=new QVBoxLayout(left);list->setContentsMargins(0,0,0,0);list->setSpacing(0);
     auto strip=bar(list,"strip",10,3);
     strip->addWidget(text("数据包","title"));strip->addWidget(matches);strip->addStretch();
-    strip->addWidget(follow);strip->addSpacing(8);strip->addWidget(prev);strip->addWidget(page);strip->addWidget(next);
+    strip->addWidget(transaction);strip->addWidget(follow);strip->addSpacing(8);strip->addWidget(prev);strip->addWidget(page);strip->addWidget(next);
+    transaction->setToolTip("查找所选原始包所属事务   Ctrl+J");
+    transaction->setShortcut(QKeySequence("Ctrl+J"));
+    connect(transaction,&QPushButton::clicked,this,[this]{
+        int i=table->currentIndex().row();
+        if(busy || i<0 || i>=model.rowCount())return;
+        const auto seq=model.row(i).seq;
+        trafficToggle->setChecked(true);trafficView->fromPacket(seq);
+    });
     prev->setFixedWidth(32);next->setFixedWidth(32);
     table->setModel(&model);table->setShowGrid(false);table->setAlternatingRowColors(true);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -300,21 +317,25 @@ void Scope::layoutUi(){
     statTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     statTable->setToolTip("最近 256 行。长度分箱上界为 0、8、64、192、512 B。间隔分箱上界为 7499、7500、7501、15000、60000 ticks。最后一箱包含更大的值。");
     body->addWidget(busView,1);busView->hide();
+    body->addWidget(trafficView,1);trafficView->hide();
+    trafficView->locate=[this](u64 seq){reveal(seq);};
     auto switchView=[=]{
+        const bool protocol=trafficToggle->isChecked();
+        trafficView->setVisible(protocol);
+        trafficToggle->setText(protocol?"返回数据包":"协议分析");
         const bool bus=busToggle->isChecked();
         busView->setVisible(bus);
         if(bus)busView->display(stats);
         bool iso=isoToggle->isChecked(),periodic=statView->isChecked();
-        split->setVisible(!iso && !periodic && !bus);filterBar->setVisible(!iso && !periodic && !bus);
+        split->setVisible(!protocol && !iso && !periodic && !bus);filterBar->setVisible(!protocol && !iso && !periodic && !bus);
         streams->setVisible(iso);statTable->setVisible(periodic);
         isoToggle->setText(iso?"返回数据包":"等时分析");
         statView->setText(periodic?"返回数据包":"端点统计");
-        save->setVisible(!iso && !periodic && !bus);
+        save->setVisible(!protocol && !iso && !periodic && !bus);
     };
-    connect(isoToggle,&QPushButton::toggled,this,[=](bool on){if(on){busToggle->setChecked(false);statView->setChecked(false);}switchView();});
-    connect(statView,&QPushButton::toggled,this,[=](bool on){if(on){busToggle->setChecked(false);isoToggle->setChecked(false);}switchView();});
-    connect(busToggle,&QPushButton::toggled,this,[=](bool on){
-        if(on){isoToggle->setChecked(false);statView->setChecked(false);}
+    const QVector<QPushButton*> views{trafficToggle,isoToggle,busToggle,statView};
+    for(auto toggle:views)connect(toggle,&QPushButton::toggled,this,[=](bool on){
+        if(on)for(auto other:views)if(other!=toggle)other->setChecked(false);
         switchView();showStats();
     });
     streams->locate=[this](u64 seq){reveal(seq);};
@@ -335,8 +356,19 @@ void Scope::bindAgent(){
     c.start=go;c.stop=stop;c.open=open;c.reset=reset;c.previous=prev;c.next=next;
     c.speed=speed;c.mode=mode;c.presets=presets;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
     c.filter=expr;c.hardware=hardware;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
+    c.hideNak=hideNak;
     c.packets=table;c.details=details;c.bytes=dump;c.matchLabel=matches;
     c.toggle=agentToggle;c.banner=actionText;c.report=report;
+    c.traffic=trafficToggle;c.trafficQuery=trafficView->search;c.trafficJump=trafficView->jump;
+    c.transaction=transaction;c.protocolMode=trafficView->view;c.protocolPage=trafficView->page;
+    c.protocolNak=trafficView->omitNak;
+    c.protocolFold=trafficView->fold;c.timing=trafficView->timing;
+    c.fit=trafficView->fit;c.zoom=trafficView->zoom;
+    c.plotSpan=[this]{return trafficView->plotSpan();};
+    c.relatedMode=[this]{return trafficView->relatedMode();};
+    c.protocolGrid=trafficView->table();c.protocolBack=trafficView->all;
+    c.related=trafficView->related;c.protocolSearching=[this]{return trafficView->searching();};
+    c.trafficSeq=[this]{return trafficView->selected();};
     c.streams=isoToggle;c.stream=streams->choose;c.warnings=streams->warnings;
     c.editor=edit;c.event=editor->eventBox;c.applyEvent=editor->apply;c.stats=statView;c.bus=busToggle;
     c.trigger=jumpTrigger;c.events=streams->table;c.locate=streams->jump;c.metric=streams->metric;
@@ -386,8 +418,12 @@ void Scope::bind(){
     for(auto box:{pid,addr,ep}) connect(box,QOverload<int>::of(&QComboBox::currentIndexChanged),this,schedule);
     connect(pid,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int n){
         if(n==Sof+1) hide->setChecked(false);
+        if(n==Nak+1) hideNak->setChecked(false);
     });
-    for(auto b:{hide,onlyBad})connect(b,&QCheckBox::toggled,this,schedule);
+    connect(hideNak,&QCheckBox::toggled,this,[this](bool on){
+        if(on && pid->currentIndex()==Nak+1)pid->setCurrentIndex(0);
+    });
+    for(auto b:{hide,hideNak,onlyBad})connect(b,&QCheckBox::toggled,this,schedule);
     connect(mode,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=](int i){
         using Mode=CapturePolicy::Mode;
         duration->setMaximum(CapturePolicy::maxMs(i?Mode::Filter:Mode::Raw)/1000);
@@ -431,6 +467,7 @@ void Scope::refreshDevice(){
     go->setEnabled(n==1 && !edit->isChecked());
 }
 void Scope::setState(){
+    transaction->setEnabled(!busy && success);
     const bool ready=!busy && !edit->isChecked();
     edit->setEnabled(!busy);editor->setEnabled(!busy);
     open->setEnabled(ready);folder->setEnabled(!busy);
@@ -465,6 +502,7 @@ void Scope::start(){
     launch(j);
 }
 void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
+    trafficView->display({},false);
     streamData.reset();streams->display({},false);
     statView->setChecked(false);statTable->setRowCount(0);
     current=job.path;busy=true;success=false;currentPage=pageCount=0;stats=Stats();
@@ -474,8 +512,9 @@ void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
     model.replace({});showStats();updateTable(true);setState();
     message(job.ms?"自动保存至 "+dir:"校验块并建立页索引…");
     auto run=services.createAnalysis(preset);
+    traffic=std::move(run.traffic);
     streamAnalyzer=std::move(run.streams);
-    elapsed.start();session=std::make_unique<Session>(job,std::move(run.sinks),services.backend.open);
+    elapsed.start();session=std::make_shared<Session>(job,std::move(run.sinks),services.backend.open);
 }
 void Scope::tick(){
     if(!busy)return;
@@ -485,6 +524,7 @@ void Scope::tick(){
     if(!session->take(u)) return;
     stats=u.stats;model.hz=stats.hz?stats.hz:60000000;
     auto snapshot=streamAnalyzer->latest();
+    trafficView->display(traffic->latest(),u.finished && u.error.isEmpty() && stats.last,snapshot,session);
     if(snapshot!=streamData || u.finished){
         streamData=std::move(snapshot);
         streams->display(streamData,u.finished && u.error.isEmpty() && stats.last);
@@ -492,7 +532,7 @@ void Scope::tick(){
     progress->setValue(u.percent);
     bool reset=currentPage!=u.page;
     currentPage=u.page;
-    if(reset)model.replace(std::move(u.rows));else model.add(u.rows);
+    if(reset)model.replace(std::move(u.rows),u.trailingNak);else model.add(u.rows,u.trailingNak);
     if(stats.watchCause && stats.triggerSeq)model.highlight(stats.triggerSeq,stats.triggerRule);
     showStats();
     if(!u.finished){
@@ -533,7 +573,7 @@ void Scope::tick(){
 }
 void Scope::reveal(u64 seq){
     if(busy || !session || !success)return;
-    statView->setChecked(false);busToggle->setChecked(false);
+    trafficToggle->setChecked(false);statView->setChecked(false);busToggle->setChecked(false);
     int target=session->pageFor(seq);
     if(target!=currentPage)changePage(target-currentPage);
     if(target!=currentPage)return;
@@ -550,12 +590,13 @@ void Scope::reveal(u64 seq){
 void Scope::changePage(int offset){
     try{
         auto data=session->readPage(currentPage+offset);
-        currentPage+=offset;model.replace(std::move(data));updateTable(true);setState();
+        currentPage+=offset;model.replace(std::move(data),session->trailingNak(currentPage));updateTable(true);setState();
     }catch(const Failure&e){message(e.text,true);}
 }
 void Scope::refilter(){
     filterTimer.stop();
     Filter f;f.hideSof=hide->isChecked();f.errors=onlyBad->isChecked();
+    f.hideNak=hideNak->isChecked();
     f.pid=pid->currentIndex()-1;f.addr=addr->currentIndex()-1;f.ep=ep->currentIndex()-1;
     try{
         f.parse(expr->text());
@@ -710,7 +751,7 @@ void Scope::help(){
         "55 53 ?? 43       在原始字节中搜索，?? 匹配任意字节\n"
         "inferred      仅由上位机推断的令牌关联，超出硬件时序范围\n"
         "trigger       当前页首次硬件触发的令牌，跨页请点定位触发\n"
-        "pid!=NAK error       排除 NAK，仅看异常\n\n"
+        "pid!=NAK       仅排除 NAK 应答。勾选“隐藏 NAK 事务”可一起隐藏关联请求和数据。\n\n"
         "len 为 DATA 载荷长度，bytes 含 PID 和 CRC。可用 seq、frame、check、hex、data 等字段。"
         "选择 SOF 时请取消隐藏 SOF。硬件已汇总的包无法逐包还原。\n\n"
         "F5 开始   F6 停止   Ctrl+F 过滤   Ctrl+O 打开   Ctrl+E 导出当前页");

@@ -12,7 +12,7 @@ bool filtered(const State &s){return !s["filterPending"].toBool();}
 bool idle(const State &s){return !s["busy"].toBool();}
 bool ready(const State &s){return filtered(s) && idle(s);}
 const State defaults{{"filter",""},{"pid","*"},{"addr",-1},{"ep",-1},
-                     {"hideSof",true},{"errorsOnly",false},{"valid",true}};
+                     {"hideSof",true},{"hideNak",false},{"errorsOnly",false},{"valid",true}};
 }
 
 ScopeAgent::ScopeAgent(QWidget *owner,const ScopeControls &controls)
@@ -61,19 +61,29 @@ State ScopeAgent::state() const{
     j["preset"]=c.presets->currentData(Qt::UserRole+1).toString();
     j["hardware"]=c.hardware->text();
     j["editor"]=c.editor->isChecked();j["stats"]=c.stats->isChecked();j["bus"]=c.bus->isChecked();
+    j["traffic"]=c.traffic->isChecked();j["trafficQuery"]=c.trafficQuery->text();
+    j["trafficSeq"]=QString::number(c.trafficSeq());
+    j["protocolMode"]=c.protocolMode->currentIndex();j["protocolPage"]=c.protocolPage->value();
+    j["protocolPages"]=c.protocolPage->maximum();j["protocolSearching"]=c.protocolSearching();
+    j["protocolNak"]=c.protocolNak->isChecked();
+    j["protocolFold"]=c.protocolFold->isChecked();j["timing"]=c.timing->isChecked();
+    j["plotSpan"]=QString::number(c.plotSpan());
+    j["protocolRow"]=c.protocolGrid->currentRow()+1;
+    j["protocolRows"]=c.protocolGrid->rowCount();
     j["watchEvent"]=c.event->currentData().toString();
     j["duration"]=c.duration->value();j["filter"]=c.filter->text();
     j["pid"]=c.pid->currentIndex()?c.pid->currentText():"*";
     j["addr"]=c.address->currentIndex()-1;j["ep"]=c.endpoint->currentIndex()-1;
     j["hideSof"]=c.hideSof->isChecked();j["errorsOnly"]=c.errors->isChecked();
+    j["hideNak"]=c.hideNak->isChecked();
     j["follow"]=c.follow->isChecked();j["action"]=c.banner->text();
     j["detailsOverflow"]=c.details->verticalScrollBar()->maximum()>0;
     j["hexOverflow"]=c.bytes->horizontalScrollBar()->maximum()>0;
     return j;
 }
 void ScopeAgent::bindFilters(){
-    for(QString key:{"editor","stats","bus"}){
-        auto b=key=="editor"?c.editor:key=="stats"?c.stats:c.bus;
+    for(QString key:{"editor","stats","bus","traffic"}){
+        auto b=key=="editor"?c.editor:key=="stats"?c.stats:key=="traffic"?c.traffic:c.bus;
         driver.controls[key]=b;
         driver.commands[key]=[=](QString arg,const State &s){
             check(idle(s) && (arg=="on" || arg=="off"),"需要空闲状态，选项为 on/off");
@@ -83,6 +93,72 @@ void ScopeAgent::bindFilters(){
         };
     }
     driver.controls["applyEvent"]=c.applyEvent;driver.controls["watchEvent"]=c.event;
+    driver.controls["trafficQuery"]=c.trafficQuery;driver.controls["trafficJump"]=c.trafficJump;
+    driver.controls["transaction"]=c.transaction;driver.controls["related"]=c.related;
+    driver.controls["protocolMode"]=c.protocolMode;driver.controls["protocolPage"]=c.protocolPage;
+    auto done=[](const State &s){return !s["protocolSearching"].toBool();};
+    driver.controls["protocolRow"]=c.protocolGrid->viewport();driver.controls["protocolBack"]=c.protocolBack;
+    driver.commands["protocolBack"]=[this,done](QString,const State &s){
+        check(idle(s) && done(s) && c.protocolBack->isVisible(),"没有可返回的关联记录");
+        auto p=action("protocolBack",c.protocolBack->text(),{},[this]{c.protocolBack->click();});
+        p.resultTarget="protocolMode";p.settled=done;p.timeoutMs=120000;return p;
+    };
+    driver.commands["protocolRow"]=[this,done](QString arg,const State &s){
+        auto *g=c.protocolGrid;
+        int i=arg.toInt()-1;
+        check(idle(s) && done(s) && i>=0 && i<g->rowCount(),"协议行号无效");
+        auto p=action("protocolRow","选择协议记录 "+arg,{{"protocolRow",i+1}},[=]{g->selectRow(i);});
+        p.prepare=[=]{g->scrollToItem(g->item(i,0),QAbstractItemView::PositionAtCenter);};
+        p.bounds=[=]{return g->visualItemRect(g->item(i,0));};
+        return p;
+    };
+    driver.controls["timing"]=c.timing;
+    driver.commands["timing"]=[this,done](QString arg,const State &s){
+        check(idle(s) && (arg=="on" || arg=="off"),"需要空闲状态，选项为 on/off");
+        bool on=arg=="on";
+        auto p=action("timing","切换协议时序图",{{"timing",on}},[=]{if(c.timing->isChecked()!=on)c.timing->click();});
+        p.settled=done;p.timeoutMs=120000;return p;
+    };
+    for(QString key:{"plotFit","plotZoom"}){
+        auto b=key=="plotFit"?c.fit:c.zoom;
+        driver.controls[key]=b;
+        driver.commands[key]=[=](QString,const State &s){
+            check(idle(s) && done(s) && s["timing"].toBool(),"请先打开时序图");
+            auto p=action(key,b->text(),{},[=]{b->click();});
+            p.settled=done;p.timeoutMs=120000;return p;
+        };
+    }
+    driver.commands["transaction"]=[this,done](QString,const State &s){
+        check(idle(s) && s.contains("seq"),"请先选择原始包");
+        auto p=action("transaction","查看所属事务",{{"traffic",true},{"protocolMode",1}},[this]{c.transaction->click();});
+        p.resultTarget="protocolMode";p.settled=done;return p;
+    };
+    driver.commands["related"]=[this,done](QString,const State &s){
+        check(idle(s) && done(s) && c.related->isEnabled(),"该行没有关联记录");
+        auto p=action("related",c.related->text(),{{"protocolMode",c.relatedMode()}},[this]{c.related->click();});
+        p.resultTarget="protocolMode";p.settled=done;return p;
+    };
+    driver.commands["protocolMode"]=[this,done](QString arg,const State &s){
+        int i=QStringList{"transfer","transaction","devices","query"}.indexOf(arg);
+        check(idle(s) && i>=0,"视图可选 transfer、transaction、devices 或 query");
+        auto p=action("protocolMode",c.protocolMode->itemText(i),{{"protocolMode",i}},[=]{c.protocolMode->setCurrentIndex(i);});
+        p.settled=done;return p;
+    };
+    driver.commands["protocolPage"]=[this,done](QString arg,const State &s){
+        auto i=arg.toInt();
+        check(idle(s) && done(s) && i>0 && i<=c.protocolPage->maximum(),"页码越界");
+        return action("protocolPage","协议分析第 "+arg+" 页",{{"protocolPage",i}},[=]{c.protocolPage->setValue(i);});
+    };
+    driver.commands["trafficQuery"]=[this,done](QString arg,const State &s){
+        check(idle(s) && s["traffic"].toBool() && arg.size()<=128,"请打开协议分析");
+        auto p=action("trafficQuery","筛选协议记录",{{"trafficQuery",arg}},[=]{c.trafficQuery->setText(arg);});
+        p.settled=done;p.timeoutMs=120000;p.requirePixels=s["trafficQuery"].toString()!=arg;return p;
+    };
+    driver.commands["trafficJump"]=[this](QString,const State &s){
+        check(idle(s) && s["traffic"].toBool() && c.trafficSeq(),"请选择有效记录");
+        auto p=action("trafficJump","定位协议首包",{{"traffic",false},{"seq",s["trafficSeq"]}},[=]{c.trafficJump->click();});
+        p.resultTarget="packets";p.settled=ready;return p;
+    };
     driver.commands["applyEvent"]=[this](QString,const State &s){
         check(idle(s) && s["editor"].toBool(),"请先打开事件编辑器");
         auto p=action("applyEvent","应用事件策略",{{"editor",false}},[this]{c.applyEvent->click();});
@@ -111,7 +187,7 @@ void ScopeAgent::bindFilters(){
         auto p=action("reset","重置显示过滤",defaults,[this]{c.reset->click();});
         p.settled=filtered;return p;
     };
-    auto checkbox=[this](QString key,QCheckBox *box,QString property){
+    auto checkbox=[this,done](QString key,QCheckBox *box,QString property){
         driver.controls[key]=box;
         driver.commands[key]=[=](QString value,const State &s){
             check(value=="on" || value=="off","需要 on 或 off");
@@ -119,10 +195,15 @@ void ScopeAgent::bindFilters(){
             auto p=action(key,(on?"勾选 ":"取消勾选 ")+box->text(),{{property,on}},[=]{
                 if(box->isChecked()!=on)box->click();
             });
-            p.settled=filtered;p.requirePixels=s[property].toBool()!=on;return p;
+            if(box==c.protocolNak || box==c.protocolFold){p.settled=done;p.timeoutMs=120000;}
+            else p.settled=filtered;
+            p.requirePixels=s[property].toBool()!=on;return p;
         };
     };
     checkbox("sof",c.hideSof,"hideSof");checkbox("errors",c.errors,"errorsOnly");checkbox("follow",c.follow,"follow");
+    checkbox("nak",c.hideNak,"hideNak");
+    checkbox("protocolNak",c.protocolNak,"protocolNak");
+    checkbox("protocolFold",c.protocolFold,"protocolFold");
     auto combo=[this](QString key,QComboBox *box){
         driver.controls[key]=box;
         driver.commands[key]=[=](QString value,const State &s){

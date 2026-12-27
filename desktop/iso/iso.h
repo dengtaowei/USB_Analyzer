@@ -1,6 +1,7 @@
 #pragma once
 #include "../analysis.h"
 #include "../timeline.h"
+#include "../rowindex.h"
 #include <QMap>
 #include <QJsonObject>
 #include <memory>
@@ -57,7 +58,21 @@ struct Stream {
     double nominalRate()const {return busTicks?double(rateUnits)*fmt.quantum()/busTicks:0;}
     QString title() const;
 };
+// Full session frame/window index. The separate event list is a bounded preview.
+struct Period {
+    u64 first=0,last=0,tick=0,span=0;
+    int address=0,endpoint=0;
+    QString code;
+    double amount=0;
+};
+inline QDataStream &operator<<(QDataStream &s,const Period &v){
+    return s<<v.first<<v.last<<v.tick<<v.span<<v.address<<v.endpoint<<v.code<<v.amount;
+}
+inline QDataStream &operator>>(QDataStream &s,Period &v){
+    return s>>v.first>>v.last>>v.tick>>v.span>>v.address>>v.endpoint>>v.code>>v.amount;
+}
 struct Report {
+    RowIndex<Period> periods;
     QVector<Stream> streams;
     TimelineSnapshot timeline;
     u64 gaps=0,clockLosses=0,truncations=0,packetErrors=0,resets=0;

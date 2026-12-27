@@ -62,6 +62,7 @@ void Session::work(){
         else pending.rows+=fresh;
         fresh.clear();
         pending.stats=decoder.s;pending.percent=progress;pending.page=displayPage;
+        pending.trailingNak=marks.isEmpty()?0:marks.at(displayPage).trailingNak;
         pending.stopped=requested;pending.finished=final;pending.error=failure;
         pending.analysisWarnings=observers.errors();
         pending.analysisPeak=observers.highWater();
@@ -123,6 +124,16 @@ void Session::work(){
                 before.s.recent.clear(); // Avoid retaining the last 256 plots per page.
                 marks.append({pos,before});
                 if(live) {displayPage=marks.size()-1;fresh.clear();}
+            }
+            // A page starts at a block boundary, which may bisect OUT/DATA/NAK.
+            // Keep only the crossing token number, never duplicate packets.
+            if(marks.size()>1){
+                const auto first=marks.last().state.nextSequence();
+                for(const auto &p:batch){
+                    if(p.seq<first || p.seq-first>1)break;
+                    const auto start=p.nakStart();
+                    if(start && start<first)marks[marks.size()-2].trailingNak=start;
+                }
             }
             if(displayPage==marks.size()-1) fresh+=batch;
             if(timer.elapsed()>=nextUpdate){

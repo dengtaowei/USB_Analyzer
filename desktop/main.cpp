@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include "services.h"
 #include "filter.h"
+#include "protocolquery.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFile>
@@ -19,6 +20,10 @@ static int inspect(QCoreApplication &app) {
     for (QString s:{"inspect","json","speed","capture-ms","stop-ms","filter","export","page","streams","hardware"})
         cli.addOption({s,s,"value"});
     cli.addOption({"all-sof","show SOF"});
+    cli.addOption({"hide-nak","hide complete NAK transactions"});
+    cli.addOption({"protocol-page","protocol index page (zero based)","page","0"});
+    cli.addOption({"query","whole-capture protocol query","expression"});
+    cli.addOption({"fold-nak","fold consecutive NAK transactions in query results"});
     cli.process(app);
     QFile result(cli.value("json"));
     if(!result.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return 3;
@@ -39,7 +44,7 @@ static int inspect(QCoreApplication &app) {
             job.policy.setFullSpeed(speed=="fs");
         }
         require(!cli.isSet("capture-ms") || (job.ms>=100 && job.ms<=job.policy.maxMs()),"时间超出范围");
-        Filter filter;filter.hideSof=!cli.isSet("all-sof");filter.parse(cli.value("filter"));
+        Filter filter;filter.hideSof=!cli.isSet("all-sof");filter.hideNak=cli.isSet("hide-nak");filter.parse(cli.value("filter"));
         auto services=desktopServices();
         auto run=services.createAnalysis(preset);
         Session session(job,std::move(run.sinks),services.backend.open);
@@ -80,9 +85,23 @@ static int inspect(QCoreApplication &app) {
         if(!update.analysisWarnings.isEmpty())
             j["analysis_warnings"]=QJsonArray::fromStringList(update.analysisWarnings);
         if(auto report=run.streams->latest())j["iso"]=report->json();
+        bool valid=false;
+        auto index=cli.value("protocol-page").toUInt(&valid);
+        require(valid,"无效协议页码");
+        if(auto report=run.traffic->latest())j["traffic"]=report->json(index);
+        if(cli.isSet("query") || cli.isSet("fold-nak")){
+            auto report=run.traffic->latest();
+            require(bool(report),"协议分析索引不可用");
+            QJsonArray rows;
+            u64 count=0;
+            query(*report,run.streams->latest().get(),&session,{cli.value("query"),cli.isSet("fold-nak")},
+                  [&](const Observation &r){if(count++/256==index)rows.append(r.json(report->hz));});
+            j["query"]=QJsonObject{{"count",double(count)},{"page",int(index)},{"rows",rows}};
+        }
         auto page=session.readPage(cli.value("page").toInt());
         QVector<int> visible;
-        for(int i=0;i<page.size();++i) if(filter.accepts(page[i])) visible.append(i);
+        const auto tail=session.trailingNak(cli.value("page").toInt());
+        for(int i=0;i<page.size();++i) if(filter.accepts(page,i,tail)) visible.append(i);
         j["matches"]=visible.size();
         if(cli.isSet("export")) exportPcap(cli.value("export"),page,visible,s.hz);
     }catch(const Failure&e){j["error"]=e.text;}

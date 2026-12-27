@@ -71,6 +71,8 @@ class Window:
                                       "addr", "ep", "errorsOnly", "hideSof", "duration")}
             if "speed" in s:
                 guard["speed"] = s["speed"]
+            if "hideNak" in s:
+                guard["hideNak"] = s["hideNak"]
             if "hardware" in s:
                 guard["hardware"] = s["hardware"]
             # Row preview pauses auto-follow before Qt rechecks the guard.
@@ -78,7 +80,11 @@ class Window:
                 guard["follow"] = s["follow"]
             if not s["busy"]:
                 guard.update({k: s[k] for k in ("page", "matches", "row", "seq", "bus", "streams",
-                                                "stream", "metric", "warnings", "eventRow", "eventSeq") if k in s})
+                                                "stream", "metric", "warnings", "eventRow", "eventSeq",
+                                                "traffic", "trafficQuery", "trafficSeq", "protocolMode",
+                                                "protocolPage", "protocolSearching", "protocolNak",
+                                                "protocolFold", "timing", "plotSpan", "protocolRow",
+                                                "protocolRows") if k in s})
             request = dict(op=op, value=args.get("value", ""), guard=guard,
                            expect=args.get("expect", {}), frames=True)
         else:

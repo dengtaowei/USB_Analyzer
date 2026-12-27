@@ -46,6 +46,7 @@ struct Analyzer::Impl {
         if(tracks.contains(f.key()))return;
         if(report.streams.size()>=128){report.omittedStreams++;return;}
         Track t;t.index=report.streams.size();t.hz=report.hz;t.trusted=!f.manual;
+        t.periods=&report.periods;
         Stream s;s.fmt=f;
         report.streams.append(s);
         tracks.insert(f.key(),t);
@@ -97,6 +98,7 @@ struct Analyzer::Impl {
             return;
         }
         int key=pending;pending=-1;
+        if(p.bad())ep0.reset(false);
         if(p.ep==0){ep0.feed(p);return;}
         if(tracks.isEmpty())return;
         if((p.pid==In || p.pid==Out) && p.ep>0){

@@ -31,6 +31,12 @@ struct Packet {
     Check check=Good;
     bool rx=false,inferred=false;
     bool bad() const {return rx || check!=Good;}
+    // Only a clean handshake with a decoder-linked request can hide a group.
+    u64 nakStart() const {
+        if(pid!=Nak || bad() || !tokenSeq)return 0;
+        if(token==In || token==Ping)return seq-tokenSeq==1?tokenSeq:0;
+        return token==Out && seq-tokenSeq==2?tokenSeq:0;
+    }
     bool data() const {return pid==Data0 || pid==Data1 || pid==Data2 || pid==Mdata;}
     bool tokenPid() const {return pid==In || pid==Out || pid==Setup || pid==Ping;}
     bool handshake() const {return pid==Ack || pid==Nak || pid==Nyet || pid==Stall;}

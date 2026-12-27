@@ -22,6 +22,7 @@ public:
     QVector<Packet> packets;
     QVector<int> visible;
     Filter filter;
+    u64 trailingNak=0;
     u64 hz=60000000;
     int rowCount(const QModelIndex & ={}) const override {return visible.size();}
     int columnCount(const QModelIndex & ={}) const override {return 9;}
@@ -58,7 +59,7 @@ public:
     }
     void rebuild(){
         beginResetModel();visible.clear();
-        for(int i=0;i<packets.size();i++) if(filter.accepts(packets[i])) visible.append(i);
+        for(int i=0;i<packets.size();i++) if(filter.accepts(packets,i,trailingNak)) visible.append(i);
         endResetModel();
     }
     void highlight(u64 seq,int rule){
@@ -70,16 +71,28 @@ public:
             return;
         }
     }
-    void replace(QVector<Packet> items){
+    void replace(QVector<Packet> items,u64 tail=0){
+        trailingNak=tail;
         beginResetModel();packets=std::move(items);visible.clear();
-        for(int i=0;i<packets.size();i++) if(filter.accepts(packets[i])) visible.append(i);
+        for(int i=0;i<packets.size();i++) if(filter.accepts(packets,i,trailingNak)) visible.append(i);
         endResetModel();
     }
-    void add(const QVector<Packet>& items){
+    void add(const QVector<Packet>& items,u64 tail=0){
         int start=packets.size();
         packets+=items;
+        trailingNak=tail;
+        // A late handshake can retire up to two rows from the previous update.
+        if(filter.hideNak){
+            int keep=visible.size();
+            while(keep && visible.at(keep-1)>=start-2 &&
+                  !filter.accepts(packets,visible.at(keep-1),trailingNak))--keep;
+            if(keep<visible.size()){
+                beginRemoveRows({},keep,visible.size()-1);
+                visible.resize(keep);endRemoveRows();
+            }
+        }
         QVector<int> append;
-        for(int i=start;i<packets.size();i++) if(filter.accepts(packets[i])) append<<i;
+        for(int i=start;i<packets.size();i++) if(filter.accepts(packets,i,trailingNak)) append<<i;
         if(!append.isEmpty()){
             beginInsertRows({},visible.size(),visible.size()+append.size()-1);
             visible+=append;

@@ -39,9 +39,6 @@ QString Packet::summary() const {
     if (pid==Ext) return "扩展令牌";
     if (data()) {
         if (raw.size()==3) return "零长度数据包  ZLP";
-        if (token==Out && ep>0 && raw.size()==34 && raw.mid(1,4)=="USBC")
-            return "BOT  ·  CBW   SCSI 0x"+hex(byte(raw[16]),2);
-        if (token==In && ep>0 && raw.size()==16 && raw.mid(1,4)=="USBS") return "BOT  ·  CSW";
         return QString("%1 B    %2%3").arg(raw.size()-3).arg(QString(raw.mid(1,qMin(10,raw.size()-3)).toHex(' ')).toUpper(),raw.size()>13?" …":"");
     }
     if (tokenPid()) return QString("设备 %1   →   EP %2").arg(addr).arg(ep);

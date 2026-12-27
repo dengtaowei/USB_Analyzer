@@ -5,6 +5,8 @@ RunAnalysis Services::createAnalysis(const QVector<iso::Format> &preset) const{
     RunAnalysis run;
     run.streams=std::make_shared<iso::Analyzer>(preset);
     run.sinks.append(run.streams);
+    run.traffic=std::make_shared<Traffic>();
+    run.sinks.append(run.traffic);
     for(const auto &factory:analyzers)run.sinks.append(factory());
     return run;
 }

@@ -145,35 +145,10 @@ void Control::apply(int addr,int speed,const Request &r){
 }
 
 void Control::feed(const Packet &p){
-    if(p.ep!=0 || p.addr<0)return;
-    if(p.pid==Setup){pending.remove(p.addr);return;}
-    if(p.pid==Stall){pending.remove(p.addr);return;}
-    if(p.data()){data=p;return;}
-    if(p.bad() || (p.pid!=Ack && !(p.pid==Nyet && p.token==Out)) ||
-       data.bad() || data.seq+1!=p.seq || data.addr!=p.addr || data.tokenSeq!=p.tokenSeq)return;
-    const auto &b=data.raw;
-    if(data.isSetup()){
-        Request r;
-        r.seq=data.seq;r.tick=data.tick;
-        r.type=u8(b,1);r.request=u8(b,2);r.value=le16(b,3);
-        r.index=le16(b,5);r.size=le16(b,7);
-        pending[p.addr]=r;
-        return;
-    }
-    auto it=pending.find(p.addr);
-    if(it==pending.end())return;
-    const int direction=(it->type&128)?In:Out;
-    if(p.token!=direction){
-        if(p.pid==Ack && data.pid==Data1 && b.size()==3 &&
-           (direction==In || it->body.size()==it->size))apply(p.addr,p.speed,*it);
-        pending.erase(it);
-    }else if(data.pid==it->next && b.size()-3<=it->size-it->body.size()){
-        it->body.append(b.constData()+1,b.size()-3);
-        it->next=it->next==Data1?Data0:Data1;
-    }
+    if(auto r=pipe.feed(p);r && r->completed())apply(p.addr,p.speed,*r);
 }
 void Control::reset(bool forget){
-    pending.clear();data=Packet{};
+    pipe.reset();
     if(forget)devices.clear();
 }
 }
