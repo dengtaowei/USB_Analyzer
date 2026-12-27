@@ -167,6 +167,7 @@ void TrafficView::display(TrafficSnapshot snapshot,bool complete,iso::Snapshot s
         const auto &r=*report;
         counts->setText(QString("事务 %1    控制成功 %2（未成功 %10）    已确认数据 %3    等时数据 %4    NAK %5    NYET %6    STALL %7    SCSI %8（失败 %9）")
             .arg(r.transactions.size()).arg(r.controls).arg(r.accepted).arg(r.iso).arg(r.naks).arg(r.nyets).arg(r.stalls).arg(r.commands).arg(r.failedCommands).arg(r.failedControls));
+        if(r.summarizedNak)counts->setText(counts->text()+QString("    另汇总 NAK %1 对").arg(r.summarizedNak));
         quality->setText(QString("接收异常 %1    采集缺口 %2    截短 %3    未确认 %4    无法归类 %5    推断关联 %6    可能重试 %7    Toggle 疑点 %8")
             .arg(r.errors).arg(r.gaps).arg(r.truncated).arg(r.unresolved).arg(r.unknown).arg(r.inferred).arg(r.retries).arg(r.duplicates));
     }
@@ -256,7 +257,7 @@ void TrafficView::render(int target){
         for(int i=0;i<shown.size();++i){
             const auto &row=shown.at(i);
             auto labels=displayFields(row);
-            labels.insert(6,row.timed() && row.last!=row.first?durationText(row.span,report->hz):"—");
+            labels.insert(6,row.timed() && (row.last!=row.first || row.kind==EventKind::Poll)?durationText(row.span,report->hz):"—");
             labels.insert(7,row.naks?QString::number(row.naks):"—");
             for(int j=0;j<labels.size();++j){
                 auto item=grid->item(i,j);
@@ -411,7 +412,8 @@ void TrafficView::context(QPoint pos){
         offer("control.status == "+row.result);
     }
     if(row.kind==EventKind::Scsi){offer("scsi.opcode == "+row.code);offer("scsi.status == "+row.result);}
-    if(row.naks)offer("transaction.reply == NAK");
+    if(row.kind==EventKind::Poll)offer(QString("poll.count >= 1 && addr == %1 && ep == %2").arg(row.address).arg(row.endpoint&15));
+    else if(row.naks)offer("transaction.reply == NAK");
     if(row.timed() && row.owner)offer("transfer.duration > 10ms");
     if(row.kind==EventKind::Video)offer("uvc.frame.error == true");
     if(row.kind==EventKind::Audio)offer("uac.sample_rate == 48000");

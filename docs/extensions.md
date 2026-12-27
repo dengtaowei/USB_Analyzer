@@ -50,7 +50,7 @@ flowchart LR
 | 换数据出口 | [capture_stream](../rtl/dma/capture_stream.sv) 的 `out_valid/out_ready/out_data[63:0]` | 在 `clk` 上升沿双方均有效才消费一个字。阻塞时数据稳定。下游必须处理页面、区间、GAP、终止字和故障。 |
 | 配置和状态跨域 | [cdc_snapshot](../rtl/board/cdc_snapshot.sv) | 用于保持的电平值。握手传递同一份多位快照，可能跳过中间状态。单拍事件应使用事件队列或累计计数。 |
 
-[usb_data_evidence](../rtl/filter/usb_data_evidence.sv) 与包编码器并行观察同一组字节，负责 DATA 的 CRC16 和尾部取样。[filter_commit](../rtl/filter/filter_commit.sv) 持有整包缓存，负责按序提交、超时、缺口和反压处理。遇到缺口或停止，未完成的候选必须结算。设备类、UVC 头和 PCM 格式由电脑解析。
+[usb_data_evidence](../rtl/filter/usb_data_evidence.sv) 与包编码器并行观察同一组字节，负责 DATA 的 CRC16 和尾部取样。[filter_commit](../rtl/filter/filter_commit.sv) 持有整包缓存，负责按序提交、超时、缺口和反压处理。[capture_policy](../rtl/filter/capture_policy.sv) 输出窗口终点、配对类型、轮询键和汇总资格。[poll_summary](../rtl/filter/poll_summary.sv) 按键查表并维护计数和间隔。表满且遇到新键时，提交模块保留无损压缩对。遇到缺口或停止，未完成的候选必须结算。设备类、UVC 头和 PCM 格式由电脑解析。
 
 采集源在 `idle_bus` 为真时对齐。仅在 `accept` 为真时提交事件。首字节伴随 `sop && valid`，其余字节使用 `valid`，允许中间空拍。每包用一个独立的 `eop` 拍结束，同时给出 `rx_error` 或 `aborted`。物理端不支持反压，缺口要记账。ULPI 时基固定为 60 MHz。[监听速率](speed.md)是采集会话属性。PS 在空闲时配置和读回 PHY，PL 在会话内锁定速率，解码器从块和包头取速率。新增速率要扩展能力协商、时序常量和判决器，设备类解析留在上位机。
 
@@ -74,7 +74,8 @@ flowchart LR
 
 ### Qt C++
 
-- 界面和命令行使用 [CapturePolicy](../desktop/hardware.h) 解析策略、获取时长上限和提示。寄存器布局只由策略编码器解释。显示过滤只改变可见行。
+- 界面和命令行使用 [CapturePolicy](../desktop/hardware.h) 解析策略、获取时长上限和提示。寄存器布局只由策略编码器解释。编码器、RAW 预演和在线校验共用类型化的 DATA 规则与轮询策略。显示过滤只改变可见行。
+- [Decoder](../desktop/protocol.cpp) 每个汇总记录只解码一次。轮询行随边界一起传递，保留缺失前缀产生的 GAP。[dispatchBatch](../desktop/analysis.cpp) 负责按包序分发，供分析器和预演复用。会话翻页只有显式请求边界时才收集这些事件。
 - 界面与命令行共用 [desktopServices](../desktop/services.cpp)。换上传后端时实现 [Stream](../desktop/transport.h) 的整次发送和定长读取，在 `TransportBackend` 中提供名称、发现和打开函数。[CaptureClient](../desktop/captureclient.cpp) 管理能力协商、开始、停止和心跳。[metadata](../desktop/metadata.cpp) 分别检查归档格式和本次请求，离线回放只检查格式。
 - 新协议实现 [PacketSink](../desktop/analysis.h)，将创建实例的函数加入 `Services::analyzers`。每次会话重新创建实例。新面板自行订阅不可变快照。整块校验和写入成功后，按记录顺序调用 `accept`、`boundary` 和 `metadata`。最后一个回调包含记录序号、记录 tick 和原始内容。WATCH 和 NOTE 的实际事件时刻及目标包号在内容里，包号为 0 时没有可定位的包。标记不打断事务，翻页不重放回调。
 - [AnalysisWorker](../desktop/analysisworker.cpp) 为每个实时分析器建立单独的线程，最多等候 32 个块，块内容由 Qt 共享。约每 500 ms 请求一份快照。积压超限或异常时，该分析器清除未完成的快照并给出告警，其他分析器和原始归档继续运行。命令行输出 `analysis_peak_blocks` 和异常告警。结束时等待在途回调返回，解析器应避免无限等待。离线回放同步执行。

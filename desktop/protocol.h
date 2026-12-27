@@ -51,12 +51,19 @@ struct BusInterval {
     int kind=0, flags=0;
     u64 first=0, last=0, qualified=0;
 };
+struct PollSummary {
+    u32 key,pairs;
+    u64 first,last;
+    u32 shortest,longest;
+};
 struct Stats {
     std::array<u64,5> busCounts{};
     u64 busTotal=0,blindTicks=0;
     BusInterval pendingBus;
     QVector<BusInterval> intervals;
-    u64 packedNak=0,sliced=0,omitted=0;
+    // Observed compact and summarized traffic. Bounded independently of run length.
+    std::bitset<128> inNakAddresses,pingNakAddresses;
+    u64 summarizedNak=0,packedNak=0,sliced=0,omitted=0;
     u64 run=0,hz=0,blocks=0,packets=0,filtered=0,foldedSof=0,lpmGroups=0,lost=0,
         gaps=0,errors=0,notices=0,setup=0,bytes=0,lastTick=0;
     int version=0,triggerRule=0;
@@ -75,7 +82,15 @@ struct Stats {
     u64 total() const {return packets+filtered+lost+statsPackets;}
 };
 // Boundary occurs before packet 'before', possibly at the end of the block.
-struct Boundary { int before; u64 seq,tick; int kind; QByteArray body{}; BusInterval bus{}; };
+struct Boundary {
+    int before;
+    u64 seq,tick;
+    int kind;
+    QByteArray body{};
+    BusInterval bus{};
+    QVector<PollSummary> polls{};
+    u64 spanEnd=0;
+};
 struct Decoder {
     Stats s;
     u64 nextSequence()const{return next;}
@@ -85,7 +100,7 @@ private:
     Packet prev;
     bool unknownGap=false,expectTrigger=false;
     void packet(Packet &pkt);
-    void notice(int kind, u64 seq, u64 tick, const QByteArray &body);
+    void notice(Boundary &event,const QByteArray &body);
 };
 void exportPcap(const QString &path, const QVector<Packet> &packets,
                 const QVector<int> &visible, u64 hz);

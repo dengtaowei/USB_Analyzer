@@ -4,14 +4,14 @@
 // interval and are emitted before the next retained packet or control word.
 module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
     input wire fs,clk, resetn, active,
-    input wire [522:0] cfg, input wire [3:0] payload_hits, input wire crc_ok, input wire [111:0] payload_end,
+    input wire [524:0] cfg, input wire [3:0] payload_hits, input wire crc_ok, input wire [111:0] payload_end,
     input wire in_push, input wire [63:0] in_word, output wire in_full,
     input wire full, output wire push, output reg [63:0] word,
     output wire data_trigger, output wire [47:0] data_stamp,
     output reg busy, output reg [63:0] filtered, output reg [31:0] oversize
 );
     localparam [3:0] SCAN=0, DECIDE=1, D0=2, D1=3, D2=4, FETCH=5, SEND=6, PAGE=7;
-    localparam [3:0] P0=8,P1=9,P2=10,P3=11,P4=12,P5=13,MARK=14;
+    localparam [3:0] P0=8,P1=9,P2=10,P3=11,P4=12,P5=13,MARK=14,POLL=15;
     reg [3:0] state;
     reg [3:0] wr, rd;
     reg [8:0] index, offset;
@@ -47,6 +47,8 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
         q<=ram[{ri,offset}];
     end
 
+    wire [25:0] epoch_limit;
+    wire rollover=second_tick==epoch_limit;
     // Epoch flags travel with the packet, even when the output is stalled.
     always @(posedge clk) begin
         if(!resetn) begin
@@ -55,7 +57,7 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
         end else begin
             if(active) begin
                 if(!busy) begin busy<=1; oversize<=0; end
-                if(second_tick==SECOND-1) begin second_tick<=0; epoch_due<=1; end
+                if(rollover) begin second_tick<=0; epoch_due<=1; end
                 else second_tick<=second_tick+1'b1;
             end else begin second_tick<=0; epoch_due<=0; end
             if(push && word[63:56]==8'hff) busy<=0;
@@ -64,7 +66,7 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
                     start_tick<=in_word[55:8]; pid<=in_word[7:0];
                     index<=1; size<=1; too_long<=0;
                     start_epoch<=epoch_due;
-                    epoch_due<=second_tick==SECOND-1;
+                    epoch_due<=rollover;
                 end else if(tag==7) begin
                     if(index==1) first14[wi][55:0]<=in_word[55:0];
                     if(index==2) first14[wi][111:56]<=in_word[55:0];
@@ -101,7 +103,11 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
     wire fence=state==SCAN && (split_epoch || timeout);
     wire consider=state==SCAN && available && !split_epoch;
     wire [1:0] count,action;
-    capture_policy policy(.fs(fs),.clk(clk),.resetn(resetn),.cfg(cfg),
+    wire [11:0] poll_key;
+    wire compact_nak,summary_candidate;
+    capture_policy #(.SECOND(SECOND)) policy(.fs(fs),.clk(clk),.resetn(resetn),.cfg(cfg),
+        .epoch_limit(epoch_limit),.poll_key(poll_key),.compact_nak(compact_nak),
+        .summary_candidate(summary_candidate),
         .consider(consider),.fence(fence),.free_slot(held==0),.protect(bad[si]),
         .tick(stamp[si]),.current(bytes3[si]),.size(length[si]),
         .payload_hits(matches_at_end[si]),.trigger_id(trigger_id),
@@ -112,16 +118,39 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
     assign data_stamp=stamp[ri];
     reg [47:0] first_tick, last_tick;
     reg [27:0] sof, lpm;
-    wire span=(|sof) || (|lpm);
+    wire [2:0] pipes;
+    wire span=(|sof) || (|lpm) || (|pipes);
     reg compact;
     wire [2:0] second=ri+3'd1;
     wire [7:0] delay_ticks=stamp[second][7:0]-stamp[ri][7:0];
-    wire nak=length[second]==1;
+    reg short_pair;
+    wire poll_room,poll_last;
+    wire [63:0] poll_word;
+    // Resource pressure falls back to the ordinary lossless pair encoding.
+    wire add_poll=state==DECIDE && summary_candidate && poll_room;
+    wire [3:0] resume_state=compact ? P0 : mark_id!=0 ? MARK : remaining!=0 ? FETCH : SCAN;
+    // A solitary poll would grow if summarized. Emit the original D3/D4 pair.
+    reg single_poll;
+    reg [23:0] single_token;
+    reg [7:0] single_delay;
+    wire lone=single_poll && !(|sof) && !(|lpm);
+    wire clear_polls=push && ((state==POLL && poll_last) || (state==D1 && lone));
+    poll_summary polls(.clk(clk),.resetn(resetn),.scan(state==SCAN),.add(add_poll),
+        .advance(state==POLL && push),.clear(clear_polls),.key(poll_key),
+        .tick(stamp[ri]),.room(poll_room),.used(pipes),.last(poll_last),.word(poll_word));
+    always @(posedge clk) begin
+        if(!resetn || clear_polls) single_poll<=0;
+        else if(add_poll) begin
+            single_poll<=!span;
+            single_token<=bytes3[ri];single_delay<=delay_ticks;
+        end
+    end
     assign push=!full && (state==D0 || state==D1 || state==D2 || state==SEND || state==PAGE || state>=P0);
     always @* begin
         case(state)
-            D0: word={8'hd0,8'b0,first_tick};
-            D1: word={8'hd1,8'b0,last_tick};
+            D0: word=lone ? {8'hd3,8'b0,first_tick} : {8'hd0,5'd0,pipes,first_tick};
+            D1: word=lone ? {8'hd4,16'd1,single_delay,8'h5a,single_token} : {8'hd1,8'b0,last_tick};
+            POLL: word=poll_word;
             D2: word={8'hd2,sof,lpm};
             MARK: word={8'hd9,5'd0,mark_id,stamp[ri]};
             P0: word={8'hd3,8'b0,stamp[ri]};
@@ -140,7 +169,7 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
             state<=SCAN; held<=0; remaining<=0; rd<=0; offset<=0;
             filtered<=0; sof<=0; lpm<=0; fenced<=0; age<=0;
             dirty<=0; want_page<=0;
-            compact<=0; mark_id<=0; reported<=0;
+            compact<=0; short_pair<=0; mark_id<=0; reported<=0;
         end else begin
             if(active && !busy) begin filtered<=0; reported<=0; end
             if(in_push && tag==8'hf0 && dirty) want_page<=1;
@@ -165,8 +194,13 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
                         // An empty fence consumes none.
                         if(!fenced) held<=held+1'b1;
                         state<=(fenced && span) ? D0 : SCAN;
+                    end else if(add_poll) begin
+                        if(!span) first_tick<=stamp[ri];
+                        last_tick<=stamp[second];
+                        filtered<=filtered+2;
+                        rd<=rd+2; held<=0; state<=SCAN;
                     end else if(action==3) begin
-                        remaining<=0; held<=0; compact<=1;
+                        remaining<=0; held<=0; compact<=1; short_pair<=compact_nak;
                         state<=span ? D0 : P0;
                     end else if(action!=0) begin
                         if(!span) first_tick<=stamp[ri];
@@ -184,16 +218,20 @@ module filter_commit #(parameter SECOND=60000000, TIMEOUT=120) (
                     end
                 end
                 D0: if(push) state<=D1;
-                D1: if(push) state<=D2;
+                D1: if(push) begin
+                    if(lone) begin filtered<=filtered-2;state<=resume_state;end
+                    else state<=D2;
+                end
+                POLL: if(push && poll_last) state<=resume_state;
                 D2: if(push) begin
                     sof<=0; lpm<=0;
-                    state<=compact ? P0 : mark_id!=0 ? MARK : remaining!=0 ? FETCH : SCAN;
+                    state<=pipes!=0 ? POLL : resume_state;
                 end
                 MARK: if(push) begin
                     reported<=1; mark_id<=0; state<=FETCH;
                 end
                 P0,P1,P2,P3,P4,P5: if(push) begin
-                    if((state==P1 && nak) || state==P5) begin
+                    if((state==P1 && short_pair) || state==P5) begin
                         rd<=rd+2; compact<=0; state<=SCAN;
                     end else state<=state+1'b1;
                 end

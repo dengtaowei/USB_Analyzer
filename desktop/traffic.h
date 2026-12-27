@@ -7,7 +7,7 @@
 namespace uba {
 enum class EventKind : quint8 {
     Unknown, Endpoint, Control, Scsi, Data, Partial, Unconfirmed, Retry, Toggle,
-    ReceiveError, Stall, Gap, Bus, Transaction, NakRun, Packet, Audio, Video
+    ReceiveError, Stall, Gap, Bus, Transaction, NakRun, Packet, Audio, Video, Poll
 };
 struct Observation {
     u64 first=0,last=0,bytes=0;
@@ -35,7 +35,7 @@ struct Transaction {
 QDataStream &operator<<(QDataStream &,const Transaction &);
 QDataStream &operator>>(QDataStream &,Transaction &);
 struct TrafficReport {
-    u64 attempts=0,accepted=0,bytes=0,naks=0,stalls=0,nyets=0,controls=0,iso=0;
+    u64 summarizedNak=0,attempts=0,accepted=0,bytes=0,naks=0,stalls=0,nyets=0,controls=0,iso=0;
     u64 inferred=0,unknown=0,unresolved=0,retries=0,duplicates=0,errors=0,gaps=0;
     u64 failedControls=0,truncated=0,commands=0,failedCommands=0,hz=0;
     RowIndex<Observation> events,bus;
@@ -59,6 +59,7 @@ public:
     ~Traffic();
     void accept(const Packet &,u64) override;
     void boundary(u64,u64,int) override;
+    void polling(const PollSummary &,u64) override;
     void busInterval(const BusInterval &) override;
     void finish() override;
     void checkpoint() override;

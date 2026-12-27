@@ -94,8 +94,7 @@ bool encodeStep(QJsonObject s,int i,int count,u32 opts,char *dst){
     for(int j=0;j<UBA_STEP_WORDS;j++)qToLittleEndian(words[j],dst+j*4);
     return (a|b)&2;
 }
-// Rule word layout is shared with usbana.hardware and uba_capture.c.
-int encodeRule(QJsonObject rule,char *dst){
+DataRule parseRule(QJsonObject rule){
     const int action=QStringList{"keep","slice","trigger"}.indexOf(rule.take("action").toString())+1;
     auto d=rule.take("direction");
     int dir=QStringList{"in","out","both","setup"}.indexOf(d.isUndefined()?"both":d.toString())+1;
@@ -128,12 +127,21 @@ int encodeRule(QJsonObject rule,char *dst){
     u32 bytes=0;
     for(auto v=mask;v;v>>=8)++bytes;
     require(!(value&~mask) && (mask || !offset) && offset+bytes<=hi,"掩码、匹配值或载荷偏移无效");
-    const u32 direction=setup?0x80000000u:u32(dir)<<23;
-    qToLittleEndian(ep|(address<<16)|direction|(pids<<25)|(u32(action)<<29),dst);
-    qToLittleEndian(lo|(hi<<11)|(offset<<22),dst+4);
-    qToLittleEndian(value,dst+8);
-    qToLittleEndian(mask,dst+12);
-    return action;
+    return {DataRule::Action(action),DataRule::Direction(dir),ep,pids,address,lo,hi,offset,mask,value};
+}
+// Only the hardware encoder knows the FILTER register layout.
+void encodeRule(const DataRule &r,char *dst){
+    const u32 direction=r.direction==DataRule::Direction::Setup?0x80000000u:u32(r.direction)<<23;
+    qToLittleEndian(r.endpoints|(r.address<<16)|direction|(r.pids<<25)|(u32(r.action)<<29),dst);
+    qToLittleEndian(r.minBytes|(r.maxBytes<<11)|(r.offset<<22),dst+4);
+    qToLittleEndian(r.value,dst+8);
+    qToLittleEndian(r.mask,dst+12);
+}
+u32 encodeControl(const CapturePolicy &p){
+    const auto &poll=p.polls();
+    const u32 period=poll.summaryMs==10?1:poll.summaryMs==100?2:poll.summaryMs?3:0;
+    return u32(p.foldsSof())|(u32(p.foldsLpm())<<1)|(u32(poll.in)<<2)|(u32(poll.ping)<<3)|
+           (u32(poll.address)<<4)|(period<<UBA_POLL_SHIFT);
 }
 }
 
@@ -141,28 +149,30 @@ CapturePolicy CapturePolicy::fromJson(const QString &json){
     const auto doc=QJsonDocument::fromJson(json.toUtf8());
     require(doc.isObject(),"硬件策略应为 JSON 对象");
     auto obj=doc.object();
-    u32 flags=0;
-    for(const auto &key:{"ping_nak","in_nak","lpm","sof"}){
-        auto x=obj.take(key);
-        require(x.isUndefined() || x.isBool(),QString("%1 需要布尔值").arg(key));
-        flags=(flags<<1)|x.toBool();
-    }
     CapturePolicy p;
     p.kind=Mode::Filter;
-    p.sof=flags&1;p.lpm=flags&2;p.nak=flags&12;
+    p.sof=boolean(obj,"sof");p.lpm=boolean(obj,"lpm");
+    p.poll.in=boolean(obj,"in_nak");p.poll.ping=boolean(obj,"ping_nak");
+    p.poll.address=int(number(obj,"poll_address",0,127));
+    const auto ms=int(number(obj,"nak_summary_ms",0,1000));
+    require(!ms || (p.packsNak() && (ms==10 || ms==100 || ms==1000)),
+            "轮询汇总需要 IN 或 PING 压缩，周期可选 10、100、1000 ms");
+    p.poll.summaryMs=ms;
     const auto list=obj.take("rules");
     require(list.isUndefined() || list.isArray(),"rules 应为数组");
     const auto rules=list.toArray();
     require(rules.size()<=4,"最多允许四条规则");
-    auto addr=number(obj,"poll_address",0,127);
+    const bool enabled=p.folds() || p.packsNak() || !rules.isEmpty();
     auto post=number(obj,"post_ms",0xffffffffu,43200000);
     p.bank=QByteArray(4*UBA_FILTER_WORDS,0);
-    qToLittleEndian(flags|(addr<<4),p.bank.data());
+    qToLittleEndian(encodeControl(p),p.bank.data());
     qToLittleEndian(post,p.bank.data()+4);
     for(int i=0;i<rules.size();++i){
-        int action=encodeRule(rules.at(i).toObject(),p.bank.data()+8+16*i);
-        if(action==2)p.cut=true;
-        if(action==3)p.armed|=1<<i;
+        const auto r=parseRule(rules.at(i).toObject());
+        p.dataRules.append(r);
+        encodeRule(r,p.bank.data()+8+16*i);
+        if(r.action==DataRule::Action::Slice)p.cut=true;
+        if(r.action==DataRule::Action::Trigger)p.armed|=1<<i;
     }
     if(!obj.isEmpty()){
         auto steps=obj.take("steps"),gpio=obj.take("gpio");
@@ -173,6 +183,7 @@ CapturePolicy CapturePolicy::fromJson(const QString &json){
         int output=choice(g,"output",{"off","high","low"},0);
         u32 width=number(g,"width_ticks",60,UINT32_MAX);
         u32 pre=number(obj,"pre_ms",UINT32_MAX,43200000),period=number(obj,"stats_ms",0,43200000);
+        require(!period || !p.summaryMs(),"轮询汇总无法恢复统计窗口内每次轮询，请选择无损压缩");
         p.stats=period!=0;p.only=boolean(obj,"stats_only");p.window=pre!=UINT32_MAX;
         u32 opts=(input?input*2-1:0)|(output?(output*2-1)*4:0)|(p.only?256:0);
         if(obj.contains("monitor")){
@@ -195,8 +206,8 @@ CapturePolicy CapturePolicy::fromJson(const QString &json){
         for(int i=0;i<list.size();i++)
             p.watch|=encodeStep(list.at(i).toObject(),i+1,list.size(),opts,dst+4*(UBA_OPTIONS_WORDS+UBA_STEP_WORDS*i));
         require(!(p.armed && p.watch) && (!p.window || p.triggers()),"请选择一个触发源，预触发窗口需要触发动作");
-        require(flags || !rules.isEmpty() || !list.isEmpty() || period,"请指定采集条件");
-    }else require(flags || !rules.isEmpty(),"请启用压缩选项或添加规则");
+        require(enabled || !list.isEmpty() || period,"请指定采集条件");
+    }else require(enabled,"请启用压缩选项或添加规则");
     require(p.triggers() || post==0xffffffffu,"post_ms 需要 trigger 规则");
     return p;
 }

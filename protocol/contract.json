@@ -4,7 +4,8 @@
     "FILTER": 16,
     "WATCH": 32,
     "FS": 64,
-    "BUS": 128
+    "BUS": 128,
+    "POLL_SUMMARY": 256
   },
   "timing": {
     "FS_SOF": 60000,
@@ -18,6 +19,9 @@
   },
   "layout": {
     "START_FS_BIT": 31,
+    "POLL_SHIFT": 11,
+    "POLL_SLOTS": 4,
+    "POLL_BYTES": 32,
     "BLOCK_SPEED_SHIFT": 8,
     "FILTER_WORDS": 18,
     "OPTIONS_WORDS": 4,

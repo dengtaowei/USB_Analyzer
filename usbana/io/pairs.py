@@ -10,6 +10,11 @@ def valid_delay(speed, delay):
             (speed == HS and HS_TOK_MIN <= delay <= HS_TOK_MAX))
 
 
+def poll_target(token):
+    """Address and PING flag of a validated compact IN/PING token."""
+    return token.raw[1] & 127, token.raw[0] == 0xb4
+
+
 def expand_pair(seq, tick, data, speed=HS):
     if len(data) not in (7, 35) or not 0 < seq < 2**64-2:
         raise ValueError("bad compact pair length or sequence")

@@ -3,7 +3,7 @@
 module tb_filter;
     bit fs=0,clk=0,resetn=0,run=0,dir=0,nxt=0;
     bit [7:0] din;
-    reg [522:0] cfg;
+    reg [524:0] cfg;
     wire [63:0] seen,enc,word,folded;
     wire [31:0] dropped,over;
     wire valid,active,slot_full,push,busy,crc_ok;

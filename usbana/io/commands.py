@@ -1,7 +1,7 @@
 """Capture control above an ordered transport. No archive or file ownership."""
 from typing import NamedTuple
 from .transport import read_exact, send_request, REQUEST, REPLY
-from ..contract import CAP_FILTER, CAP_WATCH, CAP_FS, START_FS_BIT
+from ..contract import CAP_FILTER, CAP_WATCH, CAP_FS, CAP_POLL_SUMMARY, START_FS_BIT
 from ..hardware import BASE_BYTES, Effects, ResponsePolicy, effects, encode, PRESETS
 
 
@@ -26,6 +26,8 @@ class CapturePlan(NamedTuple):
         tag, err, caps = REPLY.unpack(read_exact(link, REPLY.size))
         if tag != b"CAP2" or err or (caps & self.capability) != self.capability:
             need = "FS" if self.capability & CAP_FS and not caps & CAP_FS else "FILTER"
+            if self.capability & CAP_POLL_SUMMARY and not caps & CAP_POLL_SUMMARY:
+                need = "NAK summary"
             raise ValueError("board does not support %s, update PL and PS firmware" % need)
 
     def block_length(self, link):
@@ -53,6 +55,8 @@ def plan(run, ms, test=False, profile=None, bank=None, speed="hs"):
         if bank is not None:
             raise ValueError("hardware policy requires filter mode")
         cmd, cap, allowed = b"TST1" if test else b"REC1", 0, Effects()
+    if allowed.nak_summary_ms:
+        cap |= CAP_POLL_SUMMARY
     if speed=="fs":
         cap|=CAP_FS
         if bank and len(bank)>BASE_BYTES:

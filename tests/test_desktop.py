@@ -45,6 +45,72 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual("error" in result, error, result)
         return result
 
+    def test_summary_not_a_capture_gap(self):
+        from usbana.model import PollSummary
+        row = PollSummary(135, 2, 10, 100, 90, 90)
+        notice = Notice(1, 10, "filtered", FilteredSpan(4, 130, 8, 0, 0, 1, 4, (row,)))
+        self.path.write_bytes(b"".join(blocks(Capture(1, 60000000, [notice], 2, HS))))
+        result = self.inspect("--query", "poll.count >= 2 && ep == 1 && poll.duration > 1us")
+        self.assertEqual(result["query"]["count"], 1)
+        self.assertEqual(result["query"]["rows"][0]["nakCount"], 2)
+        self.assertEqual((result["summarizedNak"], result["packets"], result["total"]), (2,0,4))
+        self.assertEqual(result["traffic"]["summarizedNak"], 2)
+        self.assertEqual(result["traffic"]["gaps"], 0)
+
+    def test_preview_rule_order_and_ep0(self):
+        rows = self.rows[:3]
+        for body in (b"\x80\x06"+bytes(62), bytes(64)):
+            t = len(rows)*100
+            rows += [Packet(len(rows)+1, t, token(0x69, 7 | 128), HS),
+                     Packet(len(rows)+2, t+30, data(0xc3, body), HS)]
+        spec = self.folder/"policy.json"
+        spec.write_text(json.dumps({"rules":[
+            dict(action="trigger", direction="setup", mask=65535, value=0x0680),
+            dict(action="keep", endpoints=[1], mask=65535, value=0x0680),
+            dict(action="slice", endpoints=[1])]}), encoding="utf-8")
+        self.path.write_bytes(b"".join(blocks(Capture(1, 60000000, rows, 1, HS))))
+        result = self.inspect("--hardware", str(spec), "--preview-policy")
+        self.assertEqual(result["preview"]["ruleHits"], [1, 1, 1, 0])
+        self.assertEqual(result["preview"]["sliced"], 1)
+
+    def test_preview_respects_continuity_and_annotations(self):
+        spec = self.folder/"policy.json"
+        spec.write_text(json.dumps({"in_nak": True, "nak_summary_ms": 10}), encoding="utf-8")
+        for reason in ("gap", "clock_loss", "truncated", "reset", "mark"):
+            with self.subTest(reason=reason):
+                rows = [Packet(1, 100, token(0x69, 7 | 128), HS),
+                        Notice(2, 110, reason, "annotation"),
+                        Packet(2, 132, bytes([0x5a]), HS)]
+                self.path.write_bytes(b"".join(blocks(Capture(1, 60000000, rows, 1, HS))))
+                r = self.inspect("--hardware", str(spec), "--preview-policy")["preview"]
+                (self.folder/"result.json").unlink()
+                self.assertEqual(r["packedPairs"], int(reason == "mark"))
+                self.assertEqual(r["estimatedBytes"], 32 if reason == "mark" else 64)
+
+    def test_preview_breaks_summary_on_bus_reset(self):
+        spec = self.folder/"policy.json"
+        spec.write_text('{"in_nak":true,"nak_summary_ms":100}', encoding="utf-8")
+        rows = [Packet(1, 100, token(0x69, 7 | 128), HS), Packet(2, 132, bytes([0x5a]), HS),
+                Notice(3, 145, "mark", "BUS 1 140 145 1"), Notice(3, 150, "mark", "BUS 1 140 150 0"),
+                Packet(3, 200, token(0x69, 7 | 128), HS), Packet(4, 232, bytes([0x5a]), HS)]
+        self.path.write_bytes(b"".join(blocks(Capture(1, 60000000, rows, 1, HS))))
+        r = self.inspect("--hardware", str(spec), "--preview-policy")["preview"]
+        self.assertEqual((r["packedPairs"], r["summaryPairs"]), (2, 0))
+
+    def test_preview_interleaved_polls(self):
+        from usbana.hardware import PRESETS, encode
+        rows = []
+        for i in range(12):
+            rows.append(Packet(i*2+1, i*300, token(0x69, 7 | (1+i%3)<<7), HS))
+            rows.append(Packet(i*2+2, i*300+32, b"\x5a", HS))
+        self.path.write_bytes(b"".join(blocks(Capture(1, 60000000, rows, 1, HS))))
+        spec = self.folder/"policy.json"
+        spec.write_text(json.dumps(PRESETS["smart"]), encoding="utf-8")
+        r = self.inspect("--hardware", str(spec), "--preview-policy")
+        self.assertEqual(r["hardware"], encode(PRESETS["smart"]).hex())
+        self.assertEqual(r["preview"]["summaryPairs"], 12)
+        self.assertEqual(r["preview"]["estimatedBytes"], 160)
+
     def test_counts_and_default_hide_sof(self):
         r = self.inspect()
         self.assertEqual([r[k] for k in ("packets","filtered","lost","total","errors","matches")],

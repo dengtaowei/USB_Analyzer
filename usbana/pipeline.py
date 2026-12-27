@@ -18,6 +18,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
     gap_known = False
     previous_tick = None
     timeline = BusTimeline(capture.hz)
+    summarized = 0
     trigger = TriggerTracker(capture.version, on_bus=timeline.observe)
     filtered = lost = sof = lpm = 0
     compact = sliced = omitted = 0
@@ -61,6 +62,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
                     raise ValueError("non-monotonic filtered interval")
                 expected, previous_tick = span.last_seq+1, span.last_tick
                 filtered += span.packets
+                summarized += span.nak_pairs
                 sof += span.sof
                 lpm += span.lpm_nyet
                 gap_known = False
@@ -119,7 +121,7 @@ def analyze(capture, rules=(), plugins=(), emit=lambda event, hits, annotations:
         result["plugin_summaries"] = summaries
     if capture.version == 2 or filtered or lost:
         result.update(filtered_packets=filtered, dropped_packets=lost,
-                      sof_folded=sof, lpm_nyet_groups_folded=lpm,
+                      sof_folded=sof, lpm_nyet_groups_folded=lpm, summarized_nak_pairs=summarized,
                       accounted_packets=count+filtered+lost+trigger.metadata.get("stats_only_packets",0))
     if compact or sliced:
         result.update(packed_nak_pairs=compact, sliced_packets=sliced, omitted_payload_bytes=omitted)

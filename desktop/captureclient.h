@@ -12,7 +12,7 @@ public:
     void start(u32 ms,u64 run);
     void stop();
     QByteArray receive(); // empty = heartbeat
-    void validate(const Stats &stats);
+    void validate(const Stats &stats,const QVector<Boundary> &markers);
 private:
     std::unique_ptr<Stream> link;
     CapturePolicy policy;

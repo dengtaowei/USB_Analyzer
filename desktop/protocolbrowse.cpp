@@ -22,7 +22,7 @@ bool matchesCategory(const Observation &row,Category category){
 }
 QStringList displayFields(const Observation &e){
     return {e.label(),e.address<0?"—":QString::number(e.address),direction(e.endpoint),
-            QString::number(e.first),QString::number(e.last),QString::number(e.bytes),e.summary};
+            e.first?QString::number(e.first):"—",e.last?QString::number(e.last):"—",QString::number(e.bytes),e.summary};
 }
 ProtocolPages::ProtocolPages(TrafficSnapshot snapshot,BrowseOptions options,Cancel cancelled)
     :report(std::move(snapshot)),opt(std::move(options)){
@@ -113,6 +113,7 @@ TimeLanes timeWindow(const TrafficReport &r,const iso::Report *media,u64 left,u6
     });
     inWindow(r.events,left,right,cancelled,[&](const Observation &e){
         switch(e.kind){
+        case EventKind::Poll:add(e,1000+e.address*256+e.endpoint,laneName(e.address,e.endpoint),1);break;
         case EventKind::Control:add(e,1,"Control",e.abnormal()?5:3);break;
         case EventKind::Scsi:case EventKind::Partial:add(e,2,"Transfer",e.abnormal()?5:2);break;
         case EventKind::ReceiveError:case EventKind::Stall:add(e,0,"BUS",5);break;

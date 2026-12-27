@@ -26,6 +26,23 @@ class Packet(NamedTuple):
         return self.original - len(self.raw) - len(self.suffix) - 2 if self.original else 0
 
 
+class PollSummary(NamedTuple):
+    key: int  # addr[6:0] | ep[10:7] | ping[11]
+    pairs: int
+    first: int
+    last: int
+    shortest: int
+    longest: int
+
+    @property
+    def address(self):
+        return self.key & 127
+
+    @property
+    def ping(self):
+        return bool(self.key & 2048)
+
+
 class FilteredSpan(NamedTuple):
     last_seq: int
     last_tick: int
@@ -34,10 +51,15 @@ class FilteredSpan(NamedTuple):
     lpm_nyet: int
     generation: int
     reasons: int
+    polls: tuple = ()
+
+    @property
+    def nak_pairs(self):
+        return sum(p.pairs for p in self.polls)
 
     @property
     def packets(self):
-        return self.sof + 3 * self.lpm_nyet
+        return self.sof + 3 * self.lpm_nyet + 2 * self.nak_pairs
 
 
 class Notice(NamedTuple):
@@ -50,6 +72,8 @@ class Notice(NamedTuple):
         result = dict(self._asdict())
         if isinstance(self.detail, FilteredSpan):
             result["detail"] = dict(self.detail._asdict(), packets=self.detail.packets)
+            result["detail"]["polls"] = [dict(p._asdict(), address=p.address,
+                endpoint=p.key >> 7 & 15, token="PING" if p.ping else "IN") for p in self.detail.polls]
         return result
 
 

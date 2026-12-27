@@ -34,14 +34,15 @@ int Session::pageFor(u64 seq) const {
         [](u64 n,const Bookmark &m){return n<m.state.nextSequence();});
     return qMax(0,int(it-marks.cbegin())-1);
 }
-QVector<Packet> Session::readPage(int i) const {
+QVector<Packet> Session::readPage(int i,QVector<Boundary> *markers) const {
     require(i>=0 && i<marks.size(),"页码越界");
     QFile f(job.path);
     require(f.open(QIODevice::ReadOnly) && f.seek(marks[i].offset),"无法读取原始文件");
     Decoder decoder=marks[i].state;
     const auto end=i+1<marks.size()?marks[i+1].offset:f.size();
     QVector<Packet> data;
-    while(f.pos()<end) decoder.block(readBlock(f),data);
+    if(markers)markers->clear();
+    while(f.pos()<end) decoder.block(readBlock(f),data,markers);
     require(f.pos()==end && (i+1<marks.size() || decoder.s.last),"原始文件已变化");
     if(finalStats.watchCause && finalStats.triggerSeq)
         for(auto &p:data)if(p.seq==finalStats.triggerSeq)p.triggerRule=finalStats.triggerRule;
@@ -107,7 +108,7 @@ void Session::work(){
             try{
                 decoder.block(b,batch,&markers);
                 if(live){
-                    client->validate(decoder.s);
+                    client->validate(decoder.s,markers);
                     require(f.write(b)==b.size(),"写入失败，请检查磁盘空间");
                 }
             }catch(...){

@@ -60,6 +60,7 @@ State ScopeAgent::state() const{
     j["mode"]=c.mode->currentIndex()?"filter":"raw";
     j["preset"]=c.presets->currentData(Qt::UserRole+1).toString();
     j["hardware"]=c.hardware->text();
+    j["retention"]=c.retention->isChecked();j["estimate"]=c.estimate->text();
     j["editor"]=c.editor->isChecked();j["stats"]=c.stats->isChecked();j["bus"]=c.bus->isChecked();
     j["traffic"]=c.traffic->isChecked();j["trafficQuery"]=c.trafficQuery->text();
     j["trafficSeq"]=QString::number(c.trafficSeq());
@@ -82,8 +83,8 @@ State ScopeAgent::state() const{
     return j;
 }
 void ScopeAgent::bindFilters(){
-    for(QString key:{"editor","stats","bus","traffic"}){
-        auto b=key=="editor"?c.editor:key=="stats"?c.stats:key=="traffic"?c.traffic:c.bus;
+    for(QString key:{"editor","retention","stats","bus","traffic"}){
+        auto b=key=="retention"?c.retention:key=="editor"?c.editor:key=="stats"?c.stats:key=="traffic"?c.traffic:c.bus;
         driver.controls[key]=b;
         driver.commands[key]=[=](QString arg,const State &s){
             check(idle(s) && (arg=="on" || arg=="off"),"需要空闲状态，选项为 on/off");
@@ -92,6 +93,18 @@ void ScopeAgent::bindFilters(){
             p.requirePixels=s[key].toBool()!=on;return p;
         };
     }
+    driver.controls["applyRetention"]=c.applyRetention;driver.controls["preview"]=c.preview;
+    driver.commands["applyRetention"]=[this](QString,const State &s){
+        check(idle(s) && s["retention"].toBool(),"请先打开过滤编辑器");
+        auto p=action("applyRetention","应用硬件过滤",{{"retention",false}},[this]{c.applyRetention->click();});
+        p.resultTarget="hardware";return p;
+    };
+    driver.commands["preview"]=[this](QString,const State &s){
+        check(idle(s) && c.preview->isEnabled(),"请先打开 RAW 归档");
+        auto p=action("preview","RAW 预演",{},[this]{c.preview->click();});
+        p.settled=[](const State &x){auto msg=x["estimate"].toString();return !msg.isEmpty() && !msg.startsWith("正在");};
+        p.timeoutMs=60000;return p;
+    };
     driver.controls["applyEvent"]=c.applyEvent;driver.controls["watchEvent"]=c.event;
     driver.controls["trafficQuery"]=c.trafficQuery;driver.controls["trafficJump"]=c.trafficJump;
     driver.controls["transaction"]=c.transaction;driver.controls["related"]=c.related;

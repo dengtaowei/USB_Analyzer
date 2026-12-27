@@ -40,6 +40,7 @@ QString Observation::label()const{
     case EventKind::Gap:return "采集边界";
     case EventKind::Bus:return "BUS";
     case EventKind::Transaction:return "事务";
+    case EventKind::Poll:return "轮询汇总";
     case EventKind::NakRun:return "NAK ×"+QString::number(naks);
     case EventKind::Packet:return "原始包";
     case EventKind::Audio:return "UAC";
@@ -80,7 +81,7 @@ qint64 TrafficReport::transactionAt(u64 seq)const{
 QJsonObject TrafficReport::json(u64 page,int limit)const{
     QJsonObject obj;
 #define COUNTER(key) obj[#key]=double(key)
-    COUNTER(attempts);COUNTER(accepted);COUNTER(bytes);COUNTER(naks);COUNTER(stalls);
+    COUNTER(summarizedNak);COUNTER(attempts);COUNTER(accepted);COUNTER(bytes);COUNTER(naks);COUNTER(stalls);
     COUNTER(nyets);COUNTER(controls);COUNTER(failedControls);COUNTER(iso);COUNTER(inferred);COUNTER(unknown);
     COUNTER(unresolved);COUNTER(retries);COUNTER(duplicates);COUNTER(errors);COUNTER(gaps);
     COUNTER(truncated);COUNTER(commands);COUNTER(failedCommands);

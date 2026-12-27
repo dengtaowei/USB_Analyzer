@@ -4,6 +4,7 @@ import time
 import zlib
 from contextlib import ExitStack
 from . import blocks
+from .pairs import poll_target
 from .commands import plan
 from ..core.trigger import TriggerTracker
 from ..hardware import BANK_BYTES, EDIT_OFFSET, effects
@@ -35,6 +36,7 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
     capture = plan(run, ms, test, profile, bank, speed)
     v2 = capture.version[1] == 2
     allowed = capture.effects
+    summarized = 0
     trigger = TriggerTracker(capture.version[1], allowed.triggers, allowed.watch, capture.response)
     if target.exists():
         raise FileExistsError(str(target))
@@ -46,6 +48,7 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
     expected, prev, prev_ack = 1, None, 0
 
     def account(r):
+        nonlocal summarized
         nonlocal expected, prev, packets, gaps, missing, filtered, sof, lpm, ranges
         nonlocal sliced, omitted, compact, prev_ack
         if r.seq != expected:
@@ -82,13 +85,13 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
             gaps += 1
         elif v2 and isinstance(r.detail, FilteredSpan):
             span = r.detail
-            if (span.sof and not allowed.sof) or (span.lpm_nyet and not allowed.lpm):
-                raise ValueError("unexpected filtered interval for this capture policy")
+            allowed.validate_span(r.ticks, span)
             if prev is not None and r.ticks < prev:
                 raise ValueError("filtered interval out of order")
             prev = span.last_tick
             expected = span.last_seq + 1
             filtered += span.packets
+            summarized += span.nak_pairs
             sof += span.sof
             lpm += span.lpm_nyet
             ranges += 1
@@ -124,8 +127,13 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
                 raise ValueError("bad framing, sequence or CRC at DMA block %d" % index)
             # For a long capture validate incrementally, with no second disk pass.
             if v2:
-                for r in blocks.decode_block(buf[:64], buf[64:])[4]:
+                records = blocks.decode_block(buf[:64], buf[64:])[4]
+                for i, r in enumerate(records):
                     account(r)
+                    if isinstance(r, Packet) and r.packed_nak:
+                        # expand_pair guarantees an adjacent, validated token in this block.
+                        address, ping = poll_target(records[i-1])
+                        allowed.validate_poll(address, ping)
             stream.write(buf)
             if observer is not None:
                 stream.flush()
@@ -153,7 +161,7 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
                 capture_ms=ms, transfer_s=round(seconds, 4))
     if v2:
         result.update(profile=capture.profile, filtered_packets=filtered, filtered_spans=ranges,
-                      sof_folded=sof, lpm_nyet_groups_folded=lpm,
+                      sof_folded=sof, lpm_nyet_groups_folded=lpm, summarized_nak_pairs=summarized,
                       accounted_packets=packets+filtered+missing+trigger.metadata.get("stats_only_packets",0),
                       sliced_packets=sliced, omitted_payload_bytes=omitted,
                       packed_nak_pairs=compact, hardware=capture.request[REQUEST.size:].hex())

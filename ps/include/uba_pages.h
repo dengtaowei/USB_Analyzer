@@ -16,7 +16,7 @@ struct uba_pages {
     uint64_t run, block, first, seq, tick, last, gaps;
     enum uba_format format;
     unsigned speed, trigger_id, awaiting_token;
-    unsigned span_phase, pair_phase, terminal, closed;
+    unsigned span_phase, span_pipes, pair_phase, terminal, closed;
     uint64_t span_end, filtered;
     uba_block_fn publish;
     void *context;

@@ -10,6 +10,7 @@ Qt 选择 FILTER 后可从下拉框选择预设，或直接编辑旁边的 JSON�
 
 | 预设 | 硬件动作 | 适合场景 |
 |---|---|---|
+| smart | 汇总稳定 SOF 和非零管道的空轮询，保留控制与有效数据 | 枚举、HID、CDC、MSC 等长时间观察 |
 | poll | 无损压缩 IN/NAK 和 PING/NAK 对 | 保留每个包的字节和时间戳 |
 | sof | 汇总稳定 SOF | 减少微帧开销，保留 LPM |
 | idle | 汇总稳定 SOF 和重复的 LPM NYET 组 | 观察空闲、枚举和掉线 |
@@ -20,6 +21,24 @@ Qt 选择 FILTER 后可从下拉框选择预设，或直接编辑旁边的 JSON�
 | offset | EP1 双向，在载荷偏移 4 匹配 55 AA 时触发 | 自定义协议 |
 
 视频和音频的端点号须按描述符修改。分析抖动、服务间隔或丢帧时关闭 SOF 与 LPM 汇总。要重建图像或声音，请使用 RAW 或 poll。截短不可逆，仍会保留部分内容。
+
+## 智能精简与预演
+
+选择 **FILTER → 智能精简 · 保留控制与数据**。默认窗口为 100 ms。预设保留 SETUP、控制阶段的 DATA 和握手、有效载荷、零长包、STALL 及异常包。地址 0 和 EP0 的轮询对可无损还原。要测逐次轮询延迟或 SOF 抖动，请选 poll 或 RAW。
+
+- **编辑过滤** 可分别设置稳定 SOF、重复 LPM、IN → NAK、PING → NAK、轮询地址和周期。可选 10、100、1000 ms 或无损压缩。表格支持四条 DATA 规则，按启用行从上到下首次命中生效。地址 0 表示任意地址。轮询汇总和独立端点统计窗口不能同时启用。
+- 右击已确认归属的 DATA 包生成触发草稿。普通 DATA 使用载荷前四字节，SETUP 使用前两字节，零长包匹配长度 0。规则放在现有规则之后，请确认前面的规则没有先匹配。偏移从载荷 0 开始。匹配字节 80 06 可填写十六进制掩码 FFFF 和匹配值 0680。点“应用过滤”后才改变下次采集。
+- 打开完整 RAW 归档，选择策略后点 **RAW 预演**。使用归档中的速率逐页估算，支持未应用的草稿。只估算包记录体积，忽略块头、元数据、LPM 合并和触发裁剪。预演遇到 GAP、时钟丢失、截断、复位或总线区间起止时，会结算当前汇总并清除待配对令牌。普通注释不会拆开一对包。帧锁定和时序边界会影响实测值。短区间可能不节省空间。
+- **协议分析** 的传输页可搜索“轮询汇总”。每行显示地址、端点、令牌、次数、首末令牌时间和间隔范围。全局查询可用 `poll.count >= 100 && ep == 1` 或 `poll.duration >= 1ms`。持续时间按末令牌与首令牌的时间差计算。汇总 NAK 与逐条事务分开计数，不能跳转到单次 NAK。原始包序号仍可核算。PCAPNG 只包含留存包，事件与汇总请查 UBA。
+
+PL 只接纳通过相邻性、CRC5、长度、无 RX 错误和响应时序校验的 IN → NAK，HS 还支持 PING → NAK。每个连续空闲区间并行容纳四个不同的地址、端点与令牌组合。稳定 SOF 可与轮询共用一个区间。第五条管道结束区间，当前对无损压缩。遇到有效传输、异常、间断、停止或周期边界时结束区间。孤立的一对轮询未与其他记录合并时回退到无损压缩。OUT 的 DATA 和未配对 NAK 均保留。
+
+~~~powershell
+python -m usbana record build/smart.uba --preset smart --run 5001 --ms 60000 --speed fs
+.\build\qt\UsbScope\UsbScope.exe --inspect build/raw.uba --json build/estimate.json --hardware examples/smart.json --preview-policy
+~~~
+
+Qt 和 Python 实时采集时，在写入每个归档块前核对无损 NAK 压缩对和轮询汇总的地址、IN/PING 类型。轮询汇总还必须落在请求的同一个时间窗口内。校验失败会停止本次采集，异常块不会写入归档。离线打开已有文件无需加载采集策略。
 
 ## 快速使用
 
@@ -80,10 +99,10 @@ Qt 的显示过滤可用 `check=PL_OK` 选出硬件校验通过并截短的包�
 
 ## 与 PL 和 PS 的接口
 
-- [payload_probe](../rtl/filter/payload_probe.sv) 并行观察字节流，延迟两个有效字节以排除 CRC16。[data_rules](../rtl/filter/data_rules.sv) 在令牌阶段锁存候选，响应阶段结合 PID、长度和匹配位图决定优先级。[transaction_match](../rtl/filter/transaction_match.sv) 检查直接令牌、CRC 和响应时差。只支持 CRC5 正确且响应在 8 至 64 个 60 MHz 时钟后开始的直连事务。RX 错、CRC 错、无有效上下文、超时和跨边界数据按原样提交。地址 0 的 DATA 不允许截短。SETUP 在请求数据阶段触发，不代表整个控制传输已成功。
+- [payload_probe](../rtl/filter/payload_probe.sv) 并行观察字节流，延迟两个有效字节以排除 CRC16。[data_rules](../rtl/filter/data_rules.sv) 在令牌阶段锁存候选，响应阶段结合 PID、长度和匹配位图决定优先级。[transaction_match](../rtl/filter/transaction_match.sv) 检查直接令牌、CRC 和响应时差。只支持 CRC5 正确的直接事务。以 60 MHz 计，HS 的响应窗口为 8 至 64 拍，FS 为 150 至 255 拍。RX 错、CRC 错、无有效上下文、超时和跨边界数据按原样提交。地址 0 的 DATA 不允许截短。SETUP 在请求数据阶段触发，不代表整个控制传输已成功。
 - [filter_commit](../rtl/filter/filter_commit.sv) 只为首次 trigger 在令牌前插入 D9 字。高 8 位为标签，随后 8 位为规则号 1 至 4，低 48 位为令牌起始 tick。PS 写成 UBA2 kind 5 字符串 `TRIG#1` 等，不消耗包号。标记与下一条令牌的包号、时刻相同。紧凑对继续使用 kind 7。丢失、汇总和主动截短仍分别记账。
 - CAP2 bit4 声明 PS 支持 FILTER。基础策略一次写入 88 B，前 16 B 为小端 `<4sIQ>`（FILT、毫秒、运行号），随后 18 个小端 u32。bit5 支持事件扩展，扩展帧共 280 B。返回 BLK2 和 UBA2。PS 要求 GP0 基址 0x43D40000 的 +0x70 读值为 0x46494C54。
-- 配置字 0 在 +0x74。低 4 位从低到高依次为 SOF、LPM、IN NAK、PING NAK，[10:4] 为轮询地址。字 1 为 post_ms 或 0xFFFFFFFF，由 PS 换算成 PL 时钟拍数。字 2 至 17 对应 +0xC0 至 +0xFC 的四条 16 B 规则，未使用的尾部槽全部清零。+0x40 写 4 选择过滤，确认 +0x50 bit4 后写 5 启动。PL 在空闲期装载保留规则，事件序列另用 EDIT 切换。
+- 配置字 0 在 +0x74。低 4 位从低到高依次为 SOF、LPM、IN NAK、PING NAK，[10:4] 为轮询地址。[12:11] 为轮询汇总周期，0 关闭，1、2、3 分别对应 10、100、1000 ms。CAP2 bit8 声明支持该功能，启用时需要同步更新 PL 和 PS。字 1 为 post_ms 或 0xFFFFFFFF，由 PS 换算成 PL 时钟拍数。字 2 至 17 对应 +0xC0 至 +0xFC 的四条 16 B 规则，未使用的尾部槽全部清零。+0x40 写 4 选择过滤，确认 +0x50 bit4 后写 5 启动。PL 在空闲期装载保留规则，事件序列另用 EDIT 切换。
 - 每条规则的字 0 为端点位图 [15:0]、地址 [22:16]、方向 [24:23]（1 IN、2 OUT、3 双向）、DATA PID 位图 [28:25]（从低到高 DATA0、DATA1、DATA2、MDATA）、动作 [30:29]（1 保留、2 截短、3 触发）、SETUP [31]（置位时方向为 0）。字 1 按 [10:0]、[21:11]、[31:22] 保存最小长度、最大长度、偏移。字 2 和字 3 保存 value 和 mask。
 - PL D3 携带令牌时间，D4 是 7 字节小端元数据。长包附带 D5 至 D8 四个 7 字节片段。PS 可跨 HP 页拼装但不能跨 GAP 或结束标记。UBA2 kind 7 的记录头使用首包序号和时间，speed、flags、aux 为零。体为 `<3sBBH>`，依次是完整令牌、响应 PID、时差和原响应线长。长 DATA 后附 28 B 首尾内容。块目录仍按物理记录计数，解码后序号前进 2。
 
@@ -122,3 +141,19 @@ Qt 的显示过滤可用 `check=PL_OK` 选出硬件校验通过并截短的包�
 ## 设计参考
 
 [Total Phase Beagle 手册](https://www.totalphase.com/support/articles/200472426-beagle-protocol-analyzer-user-manual/)介绍无数据事务的过滤和缓冲压力下的截短。[Teledyne LeCroy USB 2.0 功能表](https://manuals.teledynelecroy.com/usb-protocol-suite-manuals/v10.60/common-features)列出实时过滤、截短及掩码触发。
+
+## 智能精简验证
+
+在 STM32MP1 高速 ADB 等待输入时，连续使用同一台主机和同一套接线，每种策略单独录制 1.8 秒。三次均无已知丢包或采集缺口。实际节省比例取决于空轮询密度。
+
+| 策略 | 总线包数 | 归档字节 | 无损 NAK 对 | 汇总 NAK 对 |
+|---|---:|---:|---:|---:|
+| RAW | 154,807 | 4,959,648 | 0 | 0 |
+| poll | 154,802 | 2,710,944 | 70,201 | 0 |
+| smart | 154,783 | 22,336 | 5 | 70,187 |
+
+另外一次 60 秒采集从插入前开始，含枚举和已知 ADB 文本往返。Qt 与 Python 都核算到 2,494,423 包，其中 357,625 个稳定 SOF、1,064,812 对空轮询与 7,174 个可还原包。已知文本在两个方向的 DATA 内均通过 CRC 校验。保留 23 个标有 RX 错误的 SOF 和一个复位候选之前的 BAD_PID。无记录缺口不代表物理接收无误。
+
+FS 鼠标空闲时，RAW 和智能精简各采集 6 秒，两轮均核算到 42,000 个包，归档分别为 1,353,664 和 27,520 字节。另一次 60 秒智能精简采集从设备已枚举状态开始，汇总 176,370 对空轮询。3,629 份 EP1 报告均有 ACK，8 次 GET_DESCRIPTOR 返回的数据与主机读数逐字节一致，未报告错包或采集缺口。
+
+复现合成数据验证可运行 `python -m sim.filter --smart` 和 `python -m sim.filter --smart --fs`。通过 `--post` 可检查综合后的提交级。仿真覆盖四槽填满与第五管道回退、交错端点、EP0、SETUP、有效读取、OUT 重试、异常握手和孤立轮询。

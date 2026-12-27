@@ -1,5 +1,5 @@
 reg [2:0] dma_ctrl;
- reg [522:0] filter_cfg;
+ reg [524:0] filter_cfg;
  reg [1535:0] watch_cfg;
  reg [31:0] generation;
  wire [31:0] acknowledged,applied;

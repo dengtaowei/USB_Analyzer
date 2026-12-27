@@ -398,6 +398,18 @@ void Traffic::boundary(u64 seq,u64 tick,int kind){
     state->report.record(gap);state->report.bus.append(gap);
     state->cut(Request::Outcome::Gap);
 }
+void Traffic::polling(const PollSummary &p,u64 hz){
+    auto &r=state->report;
+    r.hz=hz;r.summarizedNak+=p.pairs;
+    r.firstTick=qMin(r.firstTick,p.first);r.lastTick=qMax(r.lastTick,p.last);
+    bool ping=p.key&2048;
+    auto us=[hz](u64 n){return QString::number(n*1e6/hz,'f',2);};
+    auto label=QString("%1 → NAK ×%2 · 首 %3 µs · 末 %4 µs")
+            .arg(ping?"PING":"IN").arg(p.pairs).arg(us(p.first),us(p.last));
+    if(p.pairs>1)label+=QString(" · 间隔 %1–%2 µs").arg(us(p.shortest),us(p.longest));
+    r.record({0,0,0,int(p.key&127),int((p.key>>7)&15)|(ping?0:128),EventKind::Poll,
+              label+" · 无逐包时刻",0,p.first,p.last-p.first,p.pairs});
+}
 void Traffic::busInterval(const BusInterval &b){
     auto &r=state->report;
     r.busEnd=qMax(r.busEnd,qMax(b.first,b.last));

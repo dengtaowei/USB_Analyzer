@@ -17,6 +17,10 @@ python -m usbana record build/sd301.uba --run 301 --ms 60000 --preset idle --rul
 
 重启或断电前，等录制完成，从被测主机安全弹出并拔下外设，再断开模块 Mini-B。底板 Type-C 可保留。请勿带电改动跳帽。
 
+## 轮询汇总版
+
+PL 与 PS 配套更新后，CAP2 返回 0x1F2，bit8 表示支持[智能精简](filter.md)。USB Scope 和 Python 会在开始前检查该能力。实板已从 SD 重启，通过 FS/HS 空载切换、HS ADB 枚举与有效载荷检查，以及 FS 鼠标轮询、控制传输和中断报告验证。
+
 ## 双速监听版
 
 启动时先在 HS 下核验 USB3300，选择下次 FS 采集使用 PL 串行接收器。空载往返切速、全速枚举和硬件触发已在实板验证。两种接收路径的实测数据见[全速对照](speed.md)。

@@ -16,7 +16,9 @@ module transaction_match(
     output wire bypass, break_idle,
     output reg used,
     output reg [1:0] count,
-    output reg compact
+    output reg compact,compact_nak,
+    // Held from the token through response SCAN and DECIDE.
+    output reg [11:0] poll_key
 );
     function automatic [4:0] crc5(input [10:0] value);
         integer i;
@@ -56,11 +58,11 @@ module transaction_match(
     assign break_idle=pending && consider && !hit;
     always @(posedge clk) begin
         used<=0;
-        compact<=0; trigger_id<=0;
+        compact<=0; compact_nak<=0; trigger_id<=0;
         count<=0;
         if(!resetn) begin
             pending<=0;
-            after_split<=0;
+            after_split<=0; poll_key<=0;
         end else if(fence) begin
             used<=pending;
             count<=1;
@@ -72,11 +74,13 @@ module transaction_match(
             if(pending) begin
                 count<=2;
                 compact<=hit;
+                compact_nak<=hit && nak_ok;
                 if(timely && valid_data) trigger_id<=rule_trigger;
             end else if(start) begin
                 token_tick<=tick;
                 allow_data<=candidate;
                 allow_nak<=poll;
+                poll_key<={pid==8'hb4,current[18:8]};
             end
         end
     end

@@ -2,12 +2,14 @@
 import struct
 import zlib
 from .pairs import expand_pair, pack_pair
-from ..model import Capture, Packet, Notice, SPEEDS, FilteredSpan, HS
-from ..contract import BLOCK_SPEED_SHIFT
+from ..model import Capture, Packet, Notice, SPEEDS, FilteredSpan, PollSummary, HS, FS
+from ..contract import BLOCK_SPEED_SHIFT, POLL_SLOTS, POLL_BYTES
 
 HEADER = struct.Struct("<4sHHQQQIIQQII")
 RECORD = struct.Struct("<QQBBHHH")
 SPAN = struct.Struct("<QQQIIII")
+POLL = struct.Struct("<IIQQII")
+assert POLL.size == POLL_BYTES
 BLOCK_SIZE = 65536
 LAST = 1
 
@@ -22,17 +24,26 @@ def link_speed(flags):
 EVENTS = ("packet", "gap", "reset", "filtered", "truncated", "mark", "clock_loss")
 
 
-def validate_span(seq, ticks, span):
+def validate_span(seq, ticks, span, speed=0):
+    if len(span.polls) > POLL_SLOTS or len({p.key for p in span.polls}) != len(span.polls):
+        raise ValueError("invalid poll table")
+    for key, count, start, end, lo, hi in span.polls:
+        if (not 0 < key < 4096 or not key & 127 or not key & 1920 or
+                (speed == FS and key & 2048) or not ticks <= start <= end < span.last_tick or
+                count < 1 or (count == 1 and (start != end or lo or hi)) or
+                (count > 1 and not (0 < lo <= hi <= end-start and
+                                   lo*(count-1) <= end-start <= hi*(count-1)))):
+            raise ValueError("invalid NAK poll summary")
     n = span.packets
-    mask = int(span.sof > 0) | (int(span.lpm_nyet > 0) << 1)
+    mask = int(span.sof > 0) | (int(span.lpm_nyet > 0) << 1 | int(bool(span.polls)) << 2)
     if (not seq or not n or span.last_seq != seq+n-1
             or span.last_tick-ticks < n-1
-            or span.wire_bytes != 3*span.sof + 7*span.lpm_nyet
+            or span.wire_bytes != 3*span.sof + 7*span.lpm_nyet + 4*span.nak_pairs
             or span.generation != 1 or span.reasons != mask):
         raise ValueError("invalid filtered interval")
 
 
-def _encode(obj, version):
+def _encode(obj, version, rate=0):
     if isinstance(obj, Packet):
         if obj.original:
             raise ValueError("a sliced response needs its original token in a compact pair")
@@ -42,8 +53,9 @@ def _encode(obj, version):
     elif version == 2 and obj.reason == "filtered":
         if not isinstance(obj.detail, FilteredSpan):
             raise ValueError("missing filtered interval")
-        validate_span(obj.seq, obj.ticks, obj.detail)
-        body, kind, speed, flags = SPAN.pack(*obj.detail), 3, 0, 0
+        validate_span(obj.seq, obj.ticks, obj.detail, rate)
+        body, kind, speed, flags = SPAN.pack(*obj.detail[:7]), 3, 0, 0
+        body += b"".join(POLL.pack(*p) for p in obj.detail.polls)
     else:
         if isinstance(obj.detail, FilteredSpan):
             raise ValueError("filtered intervals require UBA2")
@@ -72,10 +84,10 @@ def _entries(capture, version):
             previous = None
         else:
             if previous is not None:
-                yield previous.seq, _encode(previous, version)
+                yield previous.seq, _encode(previous, version, capture.speed)
             previous = item
     if previous is not None:
-        yield previous.seq, _encode(previous, version)
+        yield previous.seq, _encode(previous, version, capture.speed)
 
 
 def blocks(capture, version=None):
@@ -156,10 +168,11 @@ def decode_block(h, buf):
             if speed or f:
                 raise ValueError("bad event flags")
             if version == 2 and kind == 3:
-                if len(data) != SPAN.size:
+                if len(data)<SPAN.size or (len(data)-SPAN.size)%POLL.size:
                     raise ValueError("bad filtered interval size")
-                detail = FilteredSpan(*SPAN.unpack(data))
-                validate_span(seq, tick, detail)
+                polls = tuple(PollSummary(*v) for v in POLL.iter_unpack(data[SPAN.size:]))
+                detail = FilteredSpan(*SPAN.unpack_from(data), polls=polls)
+                validate_span(seq, tick, detail, rate)
                 if detail.last_tick // hz != tick // hz:
                     raise ValueError("filtered interval crosses PL second")
             else:

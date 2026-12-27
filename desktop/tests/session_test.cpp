@@ -186,6 +186,56 @@ static void overflow(){
             slow->calls=="X" && fast->calls==QByteArray(AnalysisWorker::Capacity+4,'1')+"FC",
             "overflow must isolate the stalled analyzer");
 }
+void pollPolicy(){
+    const auto policy=CapturePolicy::fromJson(R"({"in_nak":true,"poll_address":7,"nak_summary_ms":10})");
+    auto link=std::make_unique<Link>();
+    link->data=QByteArray::fromHex("43415032000000001201000000000000");
+    CaptureClient client(std::move(link),policy);
+    client.start(100,42);
+    auto check=[&](const char *hex,bool accept){
+        Decoder decoder;
+        QVector<Packet> packets;
+        QVector<Boundary> markers;
+        decoder.block(QByteArray::fromHex(hex),packets,&markers);
+        bool valid=true;
+        try{client.validate(decoder.s,markers);}catch(const Failure &){valid=false;}
+        require(valid==accept,"unexpected live poll decision");
+    };
+    // Real UBA2 encoding from usbana.io.blocks. All pass format checks.
+    // IN 7, EP1, inside the window
+    check(
+        "55424132020040002a0000000000000000000000000000000087930300000000"
+        "600000000100000001000000000000000100000000000000010200004d0c4fc0"
+        "0a00000000000000010000000000000003000000480000000400000000000000"
+        "8400000000000000080000000000000000000000000000000100000004000000"
+        "87000000020000000a0000000000000064000000000000005a0000005a000000",true);
+    // IN 8, wrong device
+    check(
+        "55424132020040002a0000000000000000000000000000000087930300000000"
+        "600000000100000001000000000000000100000000000000010200008c2ace9b"
+        "0a00000000000000010000000000000003000000480000000400000000000000"
+        "8400000000000000080000000000000000000000000000000100000004000000"
+        "88000000020000000a0000000000000064000000000000005a0000005a000000",false);
+    // PING 7, wrong token
+    check(
+        "55424132020040002a0000000000000000000000000000000087930300000000"
+        "60000000010000000100000000000000010000000000000001020000c54a70b7"
+        "0a00000000000000010000000000000003000000480000000400000000000000"
+        "8400000000000000080000000000000000000000000000000100000004000000"
+        "87080000020000000a0000000000000064000000000000005a0000005a000000",false);
+    // IN 7, crosses the 10 ms boundary
+    check(
+        "55424132020040002a0000000000000000000000000000000087930300000000"
+        "60000000010000000100000000000000010000000000000001020000218985c3"
+        "8e27090000000000010000000000000003000000480000000400000000000000"
+        "0828090000000000080000000000000000000000000000000100000004000000"
+        "87000000020000008e27090000000000e8270900000000005a0000005a000000",false);
+    // Lossless PING pair, wrong token
+    check(
+        "55424132020040002a0000000000000000000000000000000087930300000000"
+        "20000000010000000100000000000000010000000000000001020000e899a7d2"
+        "0a0000000000000001000000000000000700000007000000b487d85a20010000",false);
+}
 void control(){
     auto trigger=CapturePolicy::fromJson(R"({"in_nak":true,"post_ms":1000,"rules":[{"action":"trigger","direction":"setup","mask":65535,"value":1664}]})");
     require(trigger.registers()==QByteArray::fromHex("04000000e8030000010000e20840000080060000ffff0000")+QByteArray(48,0),
@@ -204,12 +254,12 @@ void control(){
     Decoder decoder;
     QVector<Packet> packets;
     decoder.block(client.receive(),packets);
-    client.validate(decoder.s);
+    client.validate(decoder.s,{});
     require(wire->sent.size()==3 && wire->sent[0].startsWith("CAP2") &&
             wire->sent[1].startsWith("FILT") && wire->sent[1].size()==88 &&
             wire->sent[2].toHex()=="53544f50000000002a00000000000000","wrong command");
     decoder.s.sliced=1;
-    try{client.validate(decoder.s);}catch(const Failure &){return;}
+    try{client.validate(decoder.s,{});}catch(const Failure &){return;}
     throw Failure{"unexpected DATA truncation accepted"};
 }
 }
@@ -221,6 +271,7 @@ int main(int argc,char **argv){
         replay(tmp.filePath("trace.uba"),false);
         replay(tmp.filePath("bad.uba"),true);
         control();
+        pollPolicy();
         trafficTests();
         nakDisplay();
         events();

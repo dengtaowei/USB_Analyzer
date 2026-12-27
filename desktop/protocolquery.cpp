@@ -15,7 +15,7 @@ QString durationText(u64 ticks,u64 hz){
 QStringList queryExamples(){
     return {"pid == NAK","ep == 1 && direction == IN","packet.error","data=80:06",
         "transaction.duration > 100us","transaction.reply == STALL","transaction.token == IN",
-        "transfer.duration > 10ms","transfer.nak_count > 100","transfer.bytes >= 512",
+        "transfer.duration > 10ms","transfer.nak_count > 100","poll.count >= 1","poll.duration >= 1ms","transfer.bytes >= 512",
         "control.request == GET_DESCRIPTOR","control.status == STALL","scsi.opcode == WRITE10","scsi.status == FAILED",
         "scsi.status == FAILED && transaction.reply == NAK",
         "uvc.frame.error == true","uvc.frame.status == FRAME_LONG","uac.sample_rate == 48000"};
@@ -88,7 +88,7 @@ struct Plan {
         require(!text.startsWith("&&") && !text.endsWith("&&") && !text.contains("||") &&
                 !text.contains(QRegularExpression("&&\\s*&&")),"多个条件请用 && 连接");
         text.replace(QRegularExpression("\\s*(==|!=|>=|<=|=|>|<)\\s*"),"\\1");
-        const QRegularExpression typed("\\b(TRANSACTION|TRANSFER|SCSI|CONTROL|UVC|UAC)\\.");
+        const QRegularExpression typed("\\b(TRANSACTION|TRANSFER|POLL|SCSI|CONTROL|UVC|UAC)\\.");
         if(!typed.match(text).hasMatch() && !opt.fold && !opt.owner && !opt.first){
             require(!text.isEmpty(),"请输入查询条件");
             packets=true;raw.hideSof=false;
@@ -102,8 +102,8 @@ struct Plan {
             require(m.hasMatch(),"无效条件 "+part);
             Term term{m.captured(1),m.captured(2),m.captured(3)};
             auto f=term.field;
-            bool time=f=="TRANSFER.DURATION" || f=="TRANSACTION.DURATION";
-            if(time || f=="ADDR" || f=="EP" || f=="TRANSFER.NAK_COUNT" || f=="TRANSFER.BYTES" ||
+            bool time=f=="POLL.DURATION" || f=="TRANSFER.DURATION" || f=="TRANSACTION.DURATION";
+            if(time || f=="POLL.COUNT" || f=="ADDR" || f=="EP" || f=="TRANSFER.NAK_COUNT" || f=="TRANSFER.BYTES" ||
                f=="TRANSACTION.BYTES" || f=="UAC.SAMPLE_RATE"){
                 auto n=numeric.match(term.value);
                 require(n.hasMatch(),"数值无效 "+part);
@@ -129,6 +129,12 @@ struct Plan {
             else if(f.startsWith("UVC.") || f.startsWith("UAC."))media<<term;
             else if(f.contains('.'))transfer<<term;
             else common<<term;
+        }
+        bool poll=false;
+        for(const auto &c:transfer)poll|=c.field.startsWith("POLL.");
+        if(poll){
+            require(tx.isEmpty() && !opt.fold,"汇总轮询无法关联到单次事务");
+            for(const auto &c:transfer)require(c.field.startsWith("POLL."),"轮询汇总可附加地址、端点和方向");
         }
         require(media.isEmpty() || (tx.isEmpty() && transfer.isEmpty() && !opt.fold),"音视频查询可附加地址、端点、方向");
         require(!opt.fold || !tx.isEmpty() || transfer.isEmpty(),"折叠仅用于事务查询");
@@ -156,6 +162,14 @@ struct Plan {
         return true;
     }
     bool matches(const Observation &e,u64 hz)const{
+        if(e.kind==EventKind::Poll){
+            if(!address(e.address,e.endpoint))return false;
+            for(const auto &c:transfer){
+                if(c.field=="POLL.COUNT"){if(!c.compare(e.naks))return false;}
+                else if(c.field!="POLL.DURATION" || !hz || !c.compare(e.span*1e6/hz))return false;
+            }
+            return true;
+        }
         if(!e.owner || (tx.isEmpty() && !address(e.address,e.endpoint)))return false;
         for(const auto &c:transfer){
             if(c.field=="TRANSFER.DURATION"){if(!e.timed() || !hz || !c.compare(e.span*1e6/hz))return false;}

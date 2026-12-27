@@ -88,7 +88,9 @@ static int validate_steps(const uint32_t *bank, int *armed, int *used)
 static int validate_rules(const uint32_t *cfg, unsigned extended)
 {
     /* Global options followed by zero to four contiguous, ordered slots. */
-    if (cfg[0]&~0x7ffu) return -EINVAL;
+    if (cfg[0]>>(UBA_POLL_SHIFT+2)) return -EINVAL;
+    // STAT requires individual observations for its own independent windows.
+    if ((cfg[0]>>UBA_POLL_SHIFT) && (!(cfg[0]&12) || (extended && cfg[19]))) return -EINVAL;
     int used=0, armed=0;
     for (int i=0;i<4;i++) {
         const uint32_t *r=cfg+2+i*4;

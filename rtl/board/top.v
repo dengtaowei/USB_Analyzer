@@ -164,8 +164,8 @@ assign irq=1'b0;
     else if(wr && addr==32'h43d40040 && wd<=5 &&
         (wd[2:1]==dma_ctrl[2:1] || (!wd[0] && !dma_ctrl[0] && !dma_status[0])))
         dma_ctrl<=wd[2:0];
-    else if(wr && !dma_ctrl[0] && !dma_status[0] && addr==32'h43d40074 && wd[31:11]==0)
-        filter_cfg[10:0]<=wd[10:0];
+    else if(wr && !dma_ctrl[0] && !dma_status[0] && addr==32'h43d40074 && wd[31:13]==0)
+        {filter_cfg[524:523],filter_cfg[10:0]}<=wd[12:0];
     else if(wr && !dma_ctrl[0] && !dma_status[0] && addr[31:6]==(32'h43d400c0>>6))
         filter_cfg[11+addr[5:2]*32+:32]<=wd;
     else if(wr && addr==32'h43d40044 && (wd-consumer)<=(producer-consumer)) consumer<=wd;
@@ -211,7 +211,7 @@ assign irq=1'b0;
       26: rd<=filtered[31:0];
       27: rd<=filtered[63:32];
       28: rd<=32'h46494c54; // FILT
-      29: rd<={21'd0,filter_cfg[10:0]};
+      29: rd<={19'd0,filter_cfg[524:523],filter_cfg[10:0]};
 `endif
      default: rd<=0;
     endcase

@@ -7,7 +7,7 @@ module capture_stream (
  output wire [31:0] wake_trace,
  output wire bus_valid,bus_loss,output wire [127:0] bus_item,
  input wire [2:0] command,
- input wire [522:0] cfg,
+ input wire [524:0] cfg,
  input wire [1535:0] watch_cfg, input wire [31:0] generation,
  input wire external_pin,output wire pulse,pulse_enable,
  output wire [31:0] applied,acknowledged,output wire [511:0] watch_status,
@@ -16,10 +16,10 @@ module capture_stream (
  output wire [63:0] out_data,output wire out_valid,input wire out_ready
 );
  wire [2:0] c2;
- wire [522:0] settings;
- reg [522:0] frozen;
+ wire [524:0] settings;
+ reg [524:0] frozen;
  wire [162:0] s2;
- cdc_snapshot #(.WIDTH(526)) command_cdc(.src_clk(clk),.dst_clk(pclk),
+ cdc_snapshot #(.WIDTH(528)) command_cdc(.src_clk(clk),.dst_clk(pclk),
      .src({cfg,command}),.dst({settings,c2}));
  wire full,empty,push,pop,active,wr_busy,rd_busy,alive;
  wire [63:0] word,head,encoded,kept,seen,folded;

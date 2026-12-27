@@ -1,4 +1,5 @@
 #include "scope.h"
+#include "preview.h"
 #include "hardware.h"
 #include "iso/iso.h"
 #include <QJsonArray>
@@ -19,6 +20,7 @@ static int inspect(QCoreApplication &app) {
     QCommandLineParser cli;
     for (QString s:{"inspect","json","speed","capture-ms","stop-ms","filter","export","page","streams","hardware"})
         cli.addOption({s,s,"value"});
+    cli.addOption({"preview-policy","estimate FILTER packet records on a RAW archive"});
     cli.addOption({"all-sof","show SOF"});
     cli.addOption({"hide-nak","hide complete NAK transactions"});
     cli.addOption({"protocol-page","protocol index page (zero based)","page","0"});
@@ -44,6 +46,7 @@ static int inspect(QCoreApplication &app) {
             job.policy.setFullSpeed(speed=="fs");
         }
         require(!cli.isSet("capture-ms") || (job.ms>=100 && job.ms<=job.policy.maxMs()),"时间超出范围");
+        require(!cli.isSet("preview-policy") || (cli.isSet("hardware") && !cli.isSet("capture-ms")),"预演只适用于离线 RAW 文件并需要 --hardware");
         Filter filter;filter.hideSof=!cli.isSet("all-sof");filter.hideNak=cli.isSet("hide-nak");filter.parse(cli.value("filter"));
         auto services=desktopServices();
         auto run=services.createAnalysis(preset);
@@ -58,6 +61,7 @@ static int inspect(QCoreApplication &app) {
         }
         require(update.error.isEmpty(),update.error);
         auto &s=update.stats;
+        if(cli.isSet("preview-policy"))j["preview"]=previewPolicy(session,s,job.policy);
         if(s.speedMask)j["speed"]=s.speedMask==2?"fs":s.speedMask==4?"hs":"mixed/unknown";
         j["busEvents"]=double(s.busTotal);
         j["blindTicks"]=double(s.blindTicks);
@@ -73,7 +77,7 @@ static int inspect(QCoreApplication &app) {
         if(s.watchCause)j["watchCause"]=int(s.watchCause);
         j["statsRows"]=double(s.statsRows);j["statsPackets"]=double(s.statsPackets);
         j["skipped"]=double(s.skipped);j["clipped"]=s.clipped;
-        j["sliced"]=double(s.sliced);j["packedNak"]=double(s.packedNak);j["omitted"]=double(s.omitted);
+        j["sliced"]=double(s.sliced);j["summarizedNak"]=double(s.summarizedNak);j["packedNak"]=double(s.packedNak);j["omitted"]=double(s.omitted);
         j["elapsed_ms"]=double(clock.elapsed());j["stopped"]=update.stopped;
         j["analysis_peak_blocks"]=update.analysisPeak;
         j["batches"]=batches;j["total"]=double(s.total());j["packets"]=double(s.packets);

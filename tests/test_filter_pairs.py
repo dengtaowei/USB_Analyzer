@@ -66,7 +66,8 @@ class FilterPairs(unittest.TestCase):
                 self.assertEqual(capture.request, live.REQUEST.pack(b"FILT", 100, 1)+bank)
                 extended = "steps" in spec or "stats_ms" in spec
                 self.assertEqual((capture.profile, capture.capability, len(bank)),
-                                 ("filter", 48 if extended else 16, 264 if extended else 72))
+                                 ("filter", (48 if extended else 16) |
+                                  (256 if spec.get("nak_summary_ms") else 0), 264 if extended else 72))
                 with self.assertRaises(ValueError):
                     plan(1, 100, profile="raw", bank=bank)
 

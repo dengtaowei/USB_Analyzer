@@ -54,6 +54,8 @@ python -m usbana replay build/run208.uba --rules examples/rules.json --plugin bo
 
 第一条命令边录制边上传 10 秒，保留全量包，规则命中写入单独的目录。第二条命令可随时更换规则重新分析。USB 抓包可能含设备标识和用户数据，仓库默认忽略本地抓包与报告。
 
+长时间观察控制与有效数据可选 **FILTER → 智能精简**，命令行使用 **--preset smart**。可从 RAW 归档[预演过滤效果](docs/filter.md)。汇总的轮询无法还原到每次事务，保留逐包时刻请选 poll。
+
 Qt 和命令行共用[预设表](usbana/presets.json)。不传参数时用 RAW。`--profile filter` 默认无损压缩 NAK，`--preset` 或 `--hardware` 会自动选择 FILTER。以下示例汇总稳定 SOF 和重复 LPM NYET。
 
 ```powershell

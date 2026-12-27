@@ -33,6 +33,8 @@ class Windows:
                 r["last_seq"] = span.last_seq
                 r["filtered"] += span.packets
                 r["filtered_bytes"] += span.wire_bytes
+                if span.polls:
+                    r["summarized_nak_pairs"] = r.get("summarized_nak_pairs", 0)+span.nak_pairs
                 r["sof"] += span.sof
                 r["lpm_nyet_groups_folded"] += span.lpm_nyet
             elif item.reason == "gap" and item.detail.startswith("fifo lost "):

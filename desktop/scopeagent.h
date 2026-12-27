@@ -4,6 +4,8 @@
 
 // Explicit view ports. No decoder, archive, USB, or private window access.
 struct ScopeControls {
+    QLabel *estimate;
+    QPushButton *retention,*applyRetention,*preview;
     QPushButton *start,*stop,*open,*reset,*previous,*next,*toggle,*report;
     QPushButton *streams,*locate,*trigger,*editor,*applyEvent,*stats,*bus,*traffic;
     QLineEdit *trafficQuery;

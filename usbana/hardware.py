@@ -13,10 +13,32 @@ EDIT_OFFSET = BASE_BYTES + wire.OPTIONS_WORDS * 4
 class Effects(NamedTuple):
     sof: bool = False
     lpm: bool = False
-    packed_nak: bool = False
     sliced: bool = False
     triggers: int = 0
     watch: bool = False
+    nak_summary_ms: int = 0
+    poll_address: int = 0
+    in_nak: bool = False
+    ping_nak: bool = False
+
+    @property
+    def packed_nak(self):
+        return self.in_nak or self.ping_nak
+
+    def validate_poll(self, address, ping):
+        if (self.poll_address not in (0, address) or
+                not (self.ping_nak if ping else self.in_nak)):
+            raise ValueError("unexpected NAK address or token for this capture policy")
+
+    def validate_span(self, tick, span):
+        if (span.sof and not self.sof) or (span.lpm_nyet and not self.lpm):
+            raise ValueError("unexpected filtered interval for this capture policy")
+        if span.polls:
+            period = self.nak_summary_ms * 60000
+            if not period or tick // period != span.last_tick // period:
+                raise ValueError("unexpected NAK summary or window")
+            for row in span.polls:
+                self.validate_poll(row.address, row.ping)
 
 
 class ResponsePolicy:
@@ -109,6 +131,10 @@ def encode(spec):
         if type(flag) is not bool:
             raise ValueError(name + " must be boolean")
         control |= int(flag) << i
+    period = _uint(obj.pop("nak_summary_ms", 0), 1000)
+    if period not in (0, 10, 100, 1000):
+        raise ValueError("nak_summary_ms must be 0, 10, 100 or 1000")
+    control |= (0, 10, 100, 1000).index(period) << wire.POLL_SHIFT
     post = _uint(obj.pop("post_ms"), 43200000) if "post_ms" in obj else 0xffffffff
     ext = watch.extension(obj)
     if obj:
@@ -124,7 +150,7 @@ def effects(bank):
     if not isinstance(bank, bytes) or len(bank) not in (BASE_BYTES, BANK_BYTES):
         raise ValueError("invalid FILTER configuration size")
     control, post = struct.unpack_from("<2I", bank)
-    if control & ~0x7ff:
+    if control >> (wire.POLL_SHIFT+2):
         raise ValueError("invalid FILTER header")
     triggers = used = 0
     sliced = False
@@ -150,4 +176,10 @@ def effects(bank):
     if not (used or stages or period or control & 15) or (post != 0xffffffff and
             (not (triggers or armed) or post > 43200000)):
         raise ValueError("enable a filter option or rule, post_ms requires a trigger")
-    return Effects(bool(control & 1), bool(control & 2), bool(control & 12), sliced, triggers, armed)
+    summary = (0, 10, 100, 1000)[control >> wire.POLL_SHIFT]
+    if summary and (not control & 12 or period):
+        raise ValueError("NAK summary requires IN/PING compression and stats_ms disabled")
+    return Effects(sof=bool(control & 1), lpm=bool(control & 2), sliced=sliced,
+                   triggers=triggers, watch=armed, nak_summary_ms=summary,
+                   poll_address=(control >> 4) & 127, in_nak=bool(control & 4),
+                   ping_nak=bool(control & 8))

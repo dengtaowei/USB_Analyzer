@@ -31,3 +31,6 @@ HEADERS += protocolquery.h
 SOURCES += protocolquery.cpp protocolbrowse.cpp
 HEADERS += timeplot.h
 SOURCES += timeplot.cpp
+
+HEADERS += preview.h retentioneditor.h
+SOURCES += preview.cpp retentioneditor.cpp

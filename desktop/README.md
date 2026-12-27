@@ -1,5 +1,8 @@
 # USB Scope · Qt 桌面协议分析仪
 
+**长时间抓包** 可选 FILTER → 智能精简 · 保留控制与数据。点“编辑过滤”配置轮询周期、地址和四条 DATA 规则。也可以从已确认的 DATA 包右键生成硬件触发草稿。打开 RAW 文件后点“RAW 预演”，可检查规则命中数和预计体积。用“协议分析”查看轮询汇总，全局查询可输入 `poll.count >= 100 && ep == 1`。逐次时间测量请选择无损压缩 NAK 或 RAW。详见[过滤与预演](../docs/filter.md)。联调命令 retention on/off、applyRetention、preview 均走可见界面。
+
+
 在数据包视图勾选 **隐藏 NAK 事务**，可同时隐藏 `IN → NAK`、`PING → NAK`、`OUT → DATA → NAK`。成功重试、NYET、STALL、坏包和无法配对的 NAK 仍可查看。该选项只影响列表和按显示导出的 PCAPNG，保留原始归档和分析统计。默认关闭，重置过滤或在 PID 下拉框选择 NAK 会取消勾选。只想排除应答时用 `pid!=NAK`。命令行使用 `--inspect ... --hide-nak`，联调动作是 `nak on` 和 `nak off`。
 
 ## 协议分析

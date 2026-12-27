@@ -132,7 +132,19 @@ void Decoder::packet(Packet &p) {
     s.lastTick=p.tick; s.packets++; s.counts[p.pid]++;
     s.errors+=p.bad(); s.setup+=p.isSetup();
 }
-void Decoder::notice(int k,u64 seq,u64 tick,const QByteArray &b) {
+static QVector<PollSummary> pollRows(const QByteArray &body){
+    QVector<PollSummary> rows;
+    require(body.size()>=40 && body.size()<=40+UBA_POLL_SLOTS*UBA_POLL_BYTES &&
+            (body.size()-40)%UBA_POLL_BYTES==0,"非法汇总长度");
+    for(int i=40;i<body.size();i+=UBA_POLL_BYTES){
+        const char *p=body.constData()+i;
+        rows.append({r32(p),r32(p+4),r64(p+8),r64(p+16),r32(p+24),r32(p+28)});
+    }
+    return rows;
+}
+void Decoder::notice(Boundary &event,const QByteArray &b) {
+    const int k=event.kind;
+    const u64 seq=event.seq,tick=event.tick;
     s.notices++;
     if(k==5){
         if(readMetadata(s,seq,tick,next,b))return;
@@ -146,14 +158,32 @@ void Decoder::notice(int k,u64 seq,u64 tick,const QByteArray &b) {
     }
     prev=Packet();
     if (k==3 && s.version==2) {
-        require(b.size()==40 && seq>=next && tick>=s.lastTick,"非法汇总记录");
+        require(b.size()>=40 && seq>=next && tick>=s.lastTick,"非法汇总记录");
         const char *v=b.constData();
         u64 last=r64(v),end=r64(v+8),sof=r32(v+24),groups=r32(v+28),n=sof+3*groups;
+        u64 pairs=0;
+        unsigned used[UBA_POLL_SLOTS]={},count=0;
+        event.polls=pollRows(b);
+        event.spanEnd=end;
+        for(const auto &p:qAsConst(event.polls)){
+            for(unsigned i=0;i<count;++i)require(used[i]!=p.key,"重复轮询管道");
+            used[count++]=p.key;
+            const u64 span=p.last-p.first;
+            require(p.key<4096 && (p.key&127) && (p.key&1920) && (s.linkSpeed!=1 || !(p.key&2048)) &&
+                    p.pairs && tick<=p.first && p.first<=p.last && p.last<end &&
+                    (p.pairs==1 ? !span && !p.shortest && !p.longest :
+                     p.shortest && p.longest>=p.shortest && p.longest<=span &&
+                     u64(p.shortest)*(p.pairs-1)<=span && u64(p.longest)*(p.pairs-1)>=span),
+                    "轮询管道计数或时间不一致");
+            (p.key&2048?s.pingNakAddresses:s.inNakAddresses).set(p.key&127);
+            pairs+=p.pairs;
+        }
+        n+=2*pairs;
         require(n && last>=seq && last<UINT64_MAX && last-seq==n-1 && end>=tick &&
-                end-tick>=n-1 && tick/s.hz==end/s.hz && r64(v+16)==3*sof+7*groups &&
-                r32(v+32)==1 && r32(v+36)==u32((sof?1:0)|(groups?2:0)),"汇总区间不一致");
+                end-tick>=n-1 && tick/s.hz==end/s.hz && r64(v+16)==3*sof+7*groups+4*pairs &&
+                r32(v+32)==1 && r32(v+36)==u32((sof?1:0)|(groups?2:0)|(pairs?4:0)),"汇总区间不一致");
         if(seq!=next && !unknownGap) ++s.gaps;
-        next=last+1; s.filtered+=n;s.foldedSof+=sof; s.lpmGroups+=groups;
+        next=last+1; s.filtered+=n;s.foldedSof+=sof; s.lpmGroups+=groups;s.summarizedNak+=pairs;
         s.lastTick=end;unknownGap=false;
     } else if(k==1 && b.startsWith("fifo lost ")) {
         bool ok=false;
@@ -204,6 +234,7 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary>
             if(n==7){
                 require(!t.bad() && (t.pid==In || (t.speed==2 && t.pid==Ping)) && size==1 &&
                         byte(data[3])==0x5a,"非法 NAK 压缩记录");
+                (t.pid==Ping?s.pingNakAddresses:s.inNakAddresses).set(t.addr);
                 s.packedNak++;
             }else{
                 int id=byte(data[3]);
@@ -224,13 +255,15 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary>
         } else {
             require(!speed && !flags,"无效事件标志");
             const auto gaps=s.gaps,buses=s.busTotal;
-            notice(kind,seq,tick,data);
+            Boundary event{out.size(),seq,tick,kind};
+            notice(event,data);
             if(markers){
                 // Preserve clock loss and truncation. Only a missing prefix
                 // on a filtered span turns that span into a capture gap.
-                int reason=kind==3 && s.version==2 && s.gaps!=gaps?1:kind;
-                markers->append({out.size(),seq,tick,reason,kind==5?data:QByteArray{},
-                                 s.busTotal!=buses?s.intervals.last():BusInterval{}});
+                if(kind==3 && s.version==2 && s.gaps!=gaps)event.kind=1;
+                if(kind==5)event.body=std::move(data);
+                if(s.busTotal!=buses)event.bus=s.intervals.last();
+                markers->append(std::move(event));
             }
         }
         off+=padded;

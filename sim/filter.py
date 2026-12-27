@@ -172,8 +172,82 @@ def expected_rules(spec,rows):
     return compact,sliced,mark
 
 
+def polling(fs):
+    rows = []
+    def add(t, raw, err=False):
+        rows.append(Packet(len(rows)+1, t, raw, 1 if fs else 2, err))
+    delay = 200 if fs else 32
+    groups = 12 if fs else 85
+    for i in range(groups):
+        t = 40+i*(60000 if fs else 7500)
+        add(t, token(0xa5,i if fs else i//8,0))
+        for j in range(3):
+            a=t+500*(j+1)
+            add(a,token(0x69 if fs or j!=2 else 0xb4,7,j+1))
+            add(a+delay,b"\x5a")
+    # A control poll, a successful read, STALL, corrupt NAK and one solitary pair.
+    for j,(ep,r) in enumerate([(0,b"\x5a"),(1,data(b"read")),(3,b"\x1e"),
+                              (2,b"\x5a"),(3,b"\x5a")]):
+        a=t+3000+1000*j
+        add(a,token(0x69,7,ep))
+        add(a+delay,r,j==3)
+        if j==1: add(a+delay+400,b"\xd2")
+    # Explicit EP0 SETUP and status, followed by five distinct pipes.
+    a=t+9000
+    add(a,token(0x2d,0,0))
+    add(a+delay,data(bytes.fromhex("8006000100001200")))
+    add(a+delay+600,b"\xd2")
+    for j in range(5):
+        b=a+1500+j*500
+        add(b,token(0x69,8+j,2))
+        add(b+delay,b"\x5a")
+    # OUT data followed by a NAK must remain visible for retry analysis.
+    add(a+5000,token(0xe1,9,2))
+    add(a+5000+delay,data(b"retry"))
+    add(a+5000+delay+500,b"\x5a")
+    return rows,groups
+
+
+def check_polling(rows,got,groups):
+    offset=got[0].ticks-rows[0].ticks
+    pairs=compact=0
+    expected=1
+    for p in got:
+        assert p.seq==expected
+        assert p.ticks==rows[p.seq-1].ticks+offset
+        if isinstance(p,Packet):
+            q=rows[p.seq-1]
+            assert p.raw==q.raw and p.rx_error==q.rx_error and not p.original
+            compact+=int(p.packed_nak)
+            expected+=1
+            continue
+        d=p.detail
+        omitted=rows[p.seq-1:d.last_seq]
+        assert omitted[-1].ticks+offset==d.last_tick
+        samples={}
+        it=iter(omitted)
+        for q in it:
+            if q.raw[0]==0xa5: continue
+            assert q.raw[0] in (0x69,0xb4)
+            r=next(it)
+            assert r.raw==b"\x5a" and not r.rx_error
+            k=(int.from_bytes(q.raw[1:],"little")&2047) | ((q.raw[0]==0xb4)<<11)
+            assert k>>7&15
+            samples.setdefault(k,[]).append(q.ticks+offset)
+        for row in d.polls:
+            a=samples.pop(row.key)
+            steps=[y-x for x,y in zip(a,a[1:])] or [0]
+            assert tuple(row[1:])==(len(a),a[0],a[-1],min(steps),max(steps))
+        assert not samples
+        pairs+=d.nak_pairs
+        expected=d.last_seq+1
+    assert expected==len(rows)+1 and pairs==groups*3+4 and compact==3,(pairs,groups,compact)
+    print("Verified %d packets, %d summarized polling pairs, control/data/errors intact" % (len(rows),pairs))
+
+
 def run():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--smart",action="store_true",help="interleaved poll summary with SOF and protected control traffic")
     ap.add_argument("--fs",action="store_true",help="sparse full-speed ULPI cycles")
     ap.add_argument("--source", type=Path)
     ap.add_argument("--first", type=int, default=1)
@@ -191,7 +265,12 @@ def run():
     out.mkdir(parents=True, exist_ok=True)
     v = args.vivado or Path((ROOT/".local/vivado").read_text().strip())
     spec = json.loads((ROOT/"examples/stream.json").read_text())
-    if args.source:
+    if args.smart:
+        if args.source or args.hardware or args.priority:
+            ap.error("--smart generates its own test traffic and rule set")
+        spec=dict(sof=True,in_nak=True,ping_nak=True,nak_summary_ms=10)
+        rows,groups=polling(args.fs)
+    elif args.source:
         with args.source.open("rb") as stream:
             trace = read(stream)
             assert trace.hz == 60000000 and trace.version == 1
@@ -227,8 +306,9 @@ def run():
 
     with (out/"stim.txt").open("w") as f:
         bank=encode(spec)
-        # PS consumes post_ms locally, the PL receives 11 option bits and 4 slots.
-        packed=(int.from_bytes(bank[8:], "little") << 11) | int.from_bytes(bank[:4], "little")
+        # PS consumes post_ms locally, retain the existing slot offsets.
+        flags=int.from_bytes(bank[:4], "little")
+        packed=(flags>>11)<<523 | (int.from_bytes(bank[8:72], "little") << 11) | (flags & 2047)
         print("%x %d" % (packed,args.fs), file=f)
         last = rows[0].ticks-40
         for p in rows:
@@ -250,7 +330,7 @@ def run():
             libs = ["-L","unisims_ver","glbl"]
         else:
             files.extend(["rtl/filter/uba_contract.sv","rtl/filter/hs_idle_policy.sv","rtl/filter/data_rules.sv", "rtl/filter/transaction_match.sv",
-                          "rtl/filter/capture_policy.sv","rtl/filter/filter_commit.sv"])
+                          "rtl/filter/capture_policy.sv","rtl/filter/poll_summary.sv","rtl/filter/filter_commit.sv"])
         call(v/"xvlog.bat", "-sv", *[ROOT/x for x in files+["sim/tb_filter.sv"]])
         call(v/"xelab.bat", "tb_filter", *libs, "-timescale", "1ns/1ps", "-s", "flt")
     with (out/"run.log").open("wb") as f:
@@ -260,6 +340,8 @@ def run():
         call(exe, "fs" if args.fs else "hs", stdin=f, stdout=g)
     with (out/"result.uba").open("rb") as f:
         got = list(read(f).records)
+    if args.smart:
+        return check_polling(rows,got,groups)
     notices=[p for p in got if isinstance(p,Notice)]
     got=[p for p in got if isinstance(p,Packet)]
     markers=[(p.seq,p.ticks-got[0].ticks,p.detail) for p in notices]

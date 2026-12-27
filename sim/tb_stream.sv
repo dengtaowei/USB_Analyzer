@@ -14,7 +14,7 @@ module tb_stream;
  bit phy_fs=0,bus_pop=0;
  bit [1:0] line_state=0;
  capture_stream dut(.watch_cfg(1536'd0),.generation(32'd0),.external_pin(1'b0),
-   .acknowledged(),.applied(),.watch_status(),.pulse(),.pulse_enable(),.cfg(523'd3),.*);
+   .acknowledged(),.applied(),.watch_status(),.pulse(),.pulse_enable(),.cfg(525'd3),.*);
  always #5 clk=~clk;
  always #8 pclk=~pclk;
  task expect_bus(input [7:0] kind,flags,input integer duration);

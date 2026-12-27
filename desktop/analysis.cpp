@@ -16,17 +16,22 @@ template<class F> void Analysis::deliver(F callback){
         sink.reset(); // Keep recording and feeding independent observers.
     }
 }
-void Analysis::feed(const QVector<Packet> &packets,const QVector<Boundary> &markers,u64 hz){
-    deliver([&](PacketSink &sink){
-        int i=0;
-        for(const auto &m:markers){
-            while(i<m.before)sink.accept(packets[i++],hz);
-            if(m.bus.kind)sink.busInterval(m.bus);
-            if(m.kind==5)sink.metadata(m.seq,m.tick,m.body);
-            else sink.boundary(m.seq,m.tick,m.kind);
+void dispatchBatch(PacketSink &sink,const QVector<Packet> &packets,
+                   const QVector<Boundary> &markers,u64 hz){
+    int i=0;
+    for(const auto &m:markers){
+        while(i<m.before)sink.accept(packets[i++],hz);
+        if(m.bus.kind)sink.busInterval(m.bus);
+        if(m.kind==5)sink.metadata(m.seq,m.tick,m.body);
+        else{
+            sink.boundary(m.seq,m.tick,m.kind);
+            for(const auto &row:m.polls)sink.polling(row,hz);
         }
-        while(i<packets.size())sink.accept(packets[i++],hz);
-    });
+    }
+    while(i<packets.size())sink.accept(packets[i++],hz);
+}
+void Analysis::feed(const QVector<Packet> &packets,const QVector<Boundary> &markers,u64 hz){
+    deliver([&](PacketSink &sink){dispatchBatch(sink,packets,markers,hz);});
 }
 void Analysis::discard() noexcept{
     for(auto &sink:sinks)if(sink)sink->failed();

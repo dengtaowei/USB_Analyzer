@@ -75,6 +75,42 @@ static int record(struct uba_pages *s,enum record_kind kind,unsigned flags,uint6
     s->len=0;
     return rc;
 }
+static uint64_t get(const uint8_t *p,unsigned size)
+{
+    uint64_t v=0;
+    memcpy(&v,p,size);
+    return v;
+}
+/* One sequence interval covers all interleaved polls, SOFs and LPM groups.
+ * Emit only after every row has arrived, even across a DMA page boundary. */
+static int complete_span(struct uba_pages *s)
+{
+    uint64_t sof=get(s->data+24,4),lpm=get(s->data+28,4),pairs=0;
+    for (unsigned i=0;i<s->span_pipes;i++) {
+        const uint8_t *p=s->data+40+i*UBA_POLL_BYTES;
+        unsigned key=get(p,4);
+        uint64_t count=get(p+4,4),first=get(p+8,8),last=get(p+16,8);
+        uint64_t lo=get(p+24,4),hi=get(p+28,4);
+        if (!count || key>=4096 || !(key&127) || !(key&1920) ||
+            (s->speed==1 && (key&2048)) || first<s->tick || last<first ||
+            last>=s->span_end || (count==1 ? first!=last || lo || hi :
+            !lo || hi<lo || hi>last-first || (count-1)*lo>last-first ||
+            (count-1)*hi<last-first)) return -EBADMSG;
+        for(unsigned j=0;j<i;j++)
+            if(get(s->data+40+j*UBA_POLL_BYTES,4)==key) return -EBADMSG;
+        pairs+=count;
+    }
+    uint64_t n=sof+3*lpm+2*pairs;
+    if(!n || s->span_end-s->tick<n-1) return -EBADMSG;
+    put(s->data,s->seq+n-1,8); put(s->data+8,s->span_end,8);
+    put(s->data+16,3*sof+7*lpm+4*pairs,8);
+    put(s->data+32,1,4);
+    put(s->data+36,(sof?1u:0u)|(lpm?2u:0u)|(pairs?4u:0u),4);
+    s->len=40+s->span_pipes*UBA_POLL_BYTES;
+    int rc=record(s,SPAN,0,n);
+    s->tick=s->span_end; s->filtered+=n; s->span_phase=0;
+    return rc;
+}
 /* Return 1 on the terminal word. Flush and terminal markers start zero padding. */
 int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
 {
@@ -91,29 +127,36 @@ int uba_pages_feed(struct uba_pages *s, const uint64_t page[UBA_PAGE_BYTES/8])
                        ((w&255)!=0x69 && (w&255)!=0xe1 && (w&255)!=0x2d)) return -EPROTO;
         }
         if (s->span_phase || (type>=0xd0 && type<=0xd2)) {
-            // A span may straddle a page. No interleaved packet or padding.
-            if (s->format==UBA_FORMAT_RAW || s->len || type!=0xd0+s->span_phase) return -EPROTO;
-            if (type!=0xd2 && ((w>>48)&255)) return -EBADMSG;
-            if (type==0xd0) {
-                if ((w&0xffffffffffffULL)<s->tick) return -EBADMSG;
-                s->tick=w&0xffffffffffffULL;
-                s->span_phase=1;
-            } else if (type==0xd1) {
-                s->span_end=w&0xffffffffffffULL;
-                if (s->span_end<s->tick || s->span_end/60000000!=s->tick/60000000) return -EBADMSG;
-                s->span_phase=2;
-            } else {
-                uint64_t sof=(w>>28)&0xfffffff, lpm=w&0xfffffff;
-                uint64_t n=sof+3*lpm;
-                if (!n || s->span_end-s->tick<n-1) return -EBADMSG;
-                put(s->data,s->seq+n-1,8); put(s->data+8,s->span_end,8);
-                put(s->data+16,3*sof+7*lpm,8);
-                put(s->data+24,sof,4); put(s->data+28,lpm,4);
-                put(s->data+32,1,4); put(s->data+36,(sof?1u:0u) | (lpm?2u:0u),4);
-                s->len=40;
-                int rc=record(s,SPAN,0,n);
-                if (rc) return rc;
-                s->tick=s->span_end; s->filtered+=n; s->span_phase=0;
+            unsigned phase=s->span_phase;
+            unsigned want=phase<3 ? 0xd0+phase : 0xda+(phase-3)%4;
+            if(s->format!=UBA_FORMAT_FILTER || s->len || type!=want)return -EPROTO;
+            uint64_t payload=w&0xffffffffffffULL;
+            if(!phase){
+                s->span_pipes=(w>>48)&255;
+                if(s->span_pipes>UBA_POLL_SLOTS || payload<s->tick)return -EBADMSG;
+                s->tick=payload;
+            }else if(phase==1){
+                if(((w>>48)&255) || payload<s->tick || payload/60000000!=s->tick/60000000)
+                    return -EBADMSG;
+                s->span_end=payload;
+            }else if(phase==2){
+                put(s->data+24,(w>>28)&0xfffffff,4);
+                put(s->data+28,w&0xfffffff,4);
+            }else{
+                uint8_t *p=s->data+40+(phase-3)/4*UBA_POLL_BYTES;
+                if (type==0xda){
+                    if((w>>44)&4095)return -EBADMSG;
+                    put(p,(w>>32)&4095,4);put(p+4,w,4);
+                }else if(type==0xdd){
+                    put(p+24,(w>>28)&0xfffffff,4);put(p+28,w&0xfffffff,4);
+                }else{
+                    if((w>>48)&255)return -EBADMSG;
+                    put(p+(type==0xdb?8:16),payload,8);
+                }
+            }
+            if(++s->span_phase==3+4*s->span_pipes){
+                int rc=complete_span(s);
+                if(rc)return rc;
             }
         } else if (s->pair_phase || type==0xd3) {
             // One directory entry for two consecutive SOPs. A compact pair

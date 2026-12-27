@@ -34,7 +34,7 @@ public:
     bool take(Update &out);
     int pages() const { return marks.size(); }  // after final update
     int pageFor(u64 seq) const;
-    QVector<Packet> readPage(int i) const;
+    QVector<Packet> readPage(int i,QVector<Boundary> *markers=nullptr) const;
     u64 trailingNak(int page) const{return marks.at(page).trailingNak;}
     const Job job;
 private:

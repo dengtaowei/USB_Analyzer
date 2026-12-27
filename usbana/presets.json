@@ -1,5 +1,6 @@
 [
   {"id":"poll","label":"无损压缩 NAK","policy":{"in_nak":true,"ping_nak":true}},
+  {"id":"smart","label":"智能精简 · 保留控制与数据","policy":{"sof":true,"in_nak":true,"ping_nak":true,"nak_summary_ms":100}},
   {"id":"sof","label":"仅汇总稳定 SOF","policy":{"sof":true}},
   {"id":"idle","label":"空闲汇总 · SOF / LPM","policy":{"sof":true,"lpm":true}},
   {"id":"quiet","label":"空闲汇总与轮询","policy":{"sof":true,"lpm":true,"in_nak":true,"ping_nak":true}},

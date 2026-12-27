@@ -24,6 +24,7 @@ CaptureClient::CaptureClient(std::unique_ptr<Stream> stream,const CapturePolicy 
     link->send(command("CAP2"));
     auto caps=reply(*link,"CAP2");
     require(!policy.fullSpeed() || (caps&UBA_CAP_FS),"板端不支持 FS，请更新 PL 位流和 PS 镜像");
+    require(!policy.summaryMs() || (caps&UBA_CAP_POLL_SUMMARY),"板端尚不支持轮询汇总，请更新 PL 和 PS 或选择无损轮询");
     require(caps&UBA_CAP_STOP,"当前 PS 固件不支持手动停止，请升级 SD 卡镜像");
     require(!policy.extended() || (caps&UBA_CAP_WATCH),"请更新支持事件程序的 PL 和 PS 固件");
     require(policy.mode()!=Mode::Filter || (caps&UBA_CAP_FILTER),"板端未支持 FILTER，请更新 PL 位流和 PS 上传服务");
@@ -52,13 +53,21 @@ QByteArray CaptureClient::receive(){
     require(b.size()==int(n),"实时块不完整");
     return b;
 }
-void CaptureClient::validate(const Stats &stats){
+void CaptureClient::validate(const Stats &stats,const QVector<Boundary> &markers){
     require(stats.run==run && stats.version==(policy.mode()==Mode::Raw?1:2) &&
             stats.hz==60000000,"实板归档版本或时钟不匹配");
     require(policy.fullSpeed() ? (stats.linkSpeed==1 && stats.speedMask==2u) : (!stats.speedMask || stats.speedMask==4u),"归档包速率与监听速率不一致");
     if(stats.last)active=false;
     validateMetadata(stats,policy);
     require(!stats.triggerRule || (stats.watchCause?policy.hasWatch():policy.allowsTrigger(stats.triggerRule)),"板端返回未请求的触发标记");
+    require(policy.summaryMs() || !stats.summarizedNak,"板端意外汇总了 NAK");
+    const auto &poll=policy.polls();
+    require((stats.inNakAddresses & ~poll.addresses(false)).none() &&
+            (stats.pingNakAddresses & ~poll.addresses(true)).none(),
+            "板端压缩或汇总的 NAK 地址或令牌类型不符合采集策略");
+    for(const auto &m:markers)
+        if(!m.polls.isEmpty())
+            require(m.tick/poll.epochTicks()==m.spanEnd/poll.epochTicks(),"轮询汇总跨越了请求的时间窗口");
     require(policy.packsNak() || !stats.packedNak,"板端意外压缩了 NAK");
     require(policy.slices() || !stats.sliced,"板端意外截短了数据");
     require((policy.foldsSof() || !stats.foldedSof) && (policy.foldsLpm() || !stats.lpmGroups),

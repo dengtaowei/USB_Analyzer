@@ -89,6 +89,22 @@ int main(void)
     page[0]=0x420000000000d887ULL;page[1]=0xff00000000000000ULL;
     assert(uba_pages_feed(&s,page)==1 && !s.awaiting_token);
     assert(!uba_pages_finish(&s,256,0,0));
+    /* A summary may straddle DMA pages, including a flush before DA. */
+    for(unsigned i=0;i<508;i+=2) {
+        page[i]=0x8000000000000ad2ULL;page[i+1]=0x4000000000000000ULL;
+    }
+    page[508]=0xd001000000000010ULL;
+    page[509]=0xd100000000000060ULL;
+    page[510]=0xd200000000000000ULL;
+    page[511]=0xda00008700000002ULL;
+    assert(!uba_pages_init(&s,15,UBA_FORMAT_FILTER,emit,&out));
+    assert(!uba_pages_feed(&s,page) && s.span_phase==4);
+    assert(!uba_pages_flush(&s));
+    memset(page,0,sizeof(page));
+    page[0]=0xdb00000000000010ULL;page[1]=0xdc00000000000050ULL;
+    page[2]=0xdd00000400000040ULL;page[3]=0xff00000000000000ULL;
+    assert(uba_pages_feed(&s,page)==1 && s.filtered==4 && s.seq==259);
+    assert(!uba_pages_finish(&s,258,4,0));
     puts("PS page API PASS");
     return 0;
 }

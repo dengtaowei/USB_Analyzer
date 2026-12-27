@@ -73,6 +73,8 @@ class Window:
                 guard["speed"] = s["speed"]
             if "hideNak" in s:
                 guard["hideNak"] = s["hideNak"]
+            if "retention" in s:
+                guard["retention"] = s["retention"]
             if "hardware" in s:
                 guard["hardware"] = s["hardware"]
             # Row preview pauses auto-follow before Qt rechecks the guard.

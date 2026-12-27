@@ -4,7 +4,7 @@ module dma_lane (
  output wire [31:0] wake_trace,
  output wire bus_valid,bus_loss,output wire [127:0] bus_item,
  input wire [2:0] command,input wire [31:0] consumed,
- input wire [522:0] cfg,
+ input wire [524:0] cfg,
  input wire [1535:0] watch_cfg,input wire [31:0] generation,
  input wire external_pin,output wire pulse,pulse_enable,
  output wire [31:0] acknowledged,applied,output wire [511:0] watch_status,
