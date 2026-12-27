@@ -43,6 +43,20 @@ class Live(unittest.TestCase):
         report = live.record(feed, self.out, 8, 500)
         self.assertEqual(report["dropped_packets"], 2)
 
+    def test_pressure_requires_opt_in_and_matching_clock(self):
+        prefix = [Packet(1, 260, b"\xd2", HS), Notice(2, 260, "gap", "fifo lost 2 packets")]
+        rows = prefix + [Packet(4, 1028, b"\xd2", HS)]
+        def capture(name, records, allow=True):
+            return live.record(Feed(self.build(records)), self.out.parent/name, 8, 500,
+                               test=True, allow_test_gaps=allow)
+        with self.assertRaisesRegex(ValueError, "gap"):
+            capture("strict", rows, False)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            capture("bad", prefix + [Packet(4, 1027, b"\xd2", HS)])
+        with self.assertRaisesRegex(ValueError, "trailing"):
+            capture("tail", prefix)
+        self.assertEqual(capture("valid", rows)["dropped_packets"], 2)
+
     def test_corrupt(self):
         buf = self.build([Packet(1, 1, b"x", HS)])
         with self.assertRaisesRegex(ValueError, "CRC"):

@@ -27,7 +27,11 @@ class Tail:
                 return self.stream.read(n)
 
 
-def record(link, target, run, ms, test=False, observer=None, profile=None, bank=None, updates=None, speed="hs"):
+def record(link, target, run, ms, test=False, observer=None, profile=None, bank=None, updates=None, speed="hs",
+           *, allow_test_gaps=False):
+    """Only dedicated pressure tests can opt into clock-verified TST1 losses."""
+    if allow_test_gaps and not test:
+        raise ValueError("allow_test_gaps requires TST1")
     capture = plan(run, ms, test, profile, bank, speed)
     v2 = capture.version[1] == 2
     allowed = capture.effects
@@ -39,11 +43,11 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
     index = total = 0
     packets = gaps = missing = filtered = sof = lpm = ranges = 0
     sliced = omitted = compact = 0
-    expected, prev = 1, None
+    expected, prev, prev_ack = 1, None, 0
 
     def account(r):
         nonlocal expected, prev, packets, gaps, missing, filtered, sof, lpm, ranges
-        nonlocal sliced, omitted, compact
+        nonlocal sliced, omitted, compact, prev_ack
         if r.seq != expected:
             raise ValueError("undeclared sequence change at %d" % expected)
         if trigger.feed(r, expected, prev):
@@ -58,8 +62,10 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
             if prev is not None and r.ticks < prev:
                 raise ValueError("timestamp went backwards at %d" % expected)
             if test and (r.raw != b"\xd2" or r.rx_error or
-                         (prev is not None and r.ticks - prev != 256)):
+                         (prev is not None and r.ticks - prev != 256 * (expected - prev_ack))):
                 raise ValueError("test stream mismatch at %d" % expected)
+            if test:
+                prev_ack = expected
             if r.speed != (1 if speed=="fs" else 2):
                 raise ValueError("packet speed differs from selected PHY")
             packets += 1
@@ -68,6 +74,8 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
         elif r.reason == "mark" and trigger.pending:
             return
         elif r.reason == "gap":
+            if test and (not allow_test_gaps or prev is None):
+                raise ValueError("unexpected test stream gap at %d" % expected)
             lost = gap_length(r)
             expected += lost
             missing += lost
@@ -133,6 +141,8 @@ def record(link, target, run, ms, test=False, observer=None, profile=None, bank=
         trigger.finish()
         if test and not packets:
             raise ValueError("empty test stream")
+        if test and prev_ack != expected - 1:
+            raise ValueError("unverified trailing test stream gap")
     if os.name == "nt":
         os.rename(str(temp), str(target))
     else:
