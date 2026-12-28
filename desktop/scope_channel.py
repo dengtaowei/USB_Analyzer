@@ -62,7 +62,7 @@ def _reply(read):
 
 def exchange(pid, request):
     wire = (json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8")
-    if len(wire) > 8192:
+    if len(wire) > 160 * 1024:
         raise ValueError("Request too large")
     if sys.platform.startswith("linux"):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:

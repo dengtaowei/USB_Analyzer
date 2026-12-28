@@ -9,6 +9,7 @@
 #include "scopeagent.h"
 #include "packetview.h"
 #include "iso/view.h"
+#include "iso/profileeditor.h"
 #include "session.h"
 #include "services.h"
 #include "trafficview.h"
@@ -96,7 +97,11 @@ class Scope final:public QMainWindow {
     QTimer filterTimer;
     QElapsedTimer elapsed;
     std::shared_ptr<Session> session;
-    QString dir,current,lastInfo;
+    std::unique_ptr<StreamReplay> replay;
+    Session *activeSession() const{return replay?replay->session.get():session.get();}
+    QString dir,current,lastInfo,streamProfile,replayError;
+    QJsonArray streamConfig;
+    QString replayStreams(const QVector<iso::Format> &formats,const QString &source);
     Stats stats;
     int currentPage=0,pageCount=0;
     bool busy=false,closing=false,success=false,invalid=false;
@@ -114,7 +119,7 @@ class Scope final:public QMainWindow {
     void tick();
     void savePcap();
     void start();
-    void launch(const Job &job,const QVector<iso::Format> &preset={});
+    void launch(const Job &job);
     void message(QString s,bool error=false);
     void help();
 public:
@@ -143,7 +148,7 @@ protected:
     void closeEvent(QCloseEvent *e) override{
         agentToggle->setChecked(false);
         if(busy){
-            closing=true;session->stop=true;e->ignore();message("等待板端收尾并保存归档…");return;
+            closing=true;activeSession()->stop=true;e->ignore();message("等待板端收尾并保存归档…");return;
         }
         e->accept();
     }
@@ -411,9 +416,13 @@ void Scope::layoutUi(){
         switchView();showStats();
     });
     streams->locate=[this](u64 seq){reveal(seq);};
-    streams->replay=[this](const QVector<iso::Format> &preset){
-        if(!busy && success)launch({current},preset);
-    };
+    connect(streams->profile,&QPushButton::clicked,this,[this]{
+        if(busy || !success)return;
+        ProfileEditor editor(streamData?streamData->survey:iso::SurveyResult{},streamConfig,this);
+        if(editor.exec()!=QDialog::Accepted)return;
+        const auto error=replayStreams(editor.formats,{});
+        if(!error.isEmpty())QMessageBox::warning(this,"等时配置",error);
+    });
     progress->setRange(0,100);progress->setValue(0);progress->setTextVisible(false);progress->setFixedHeight(3);
     body->addWidget(progress);
     auto foot=new QHBoxLayout;foot->setSpacing(13);foot->addWidget(state);
@@ -442,6 +451,17 @@ void Scope::bindAgent(){
     c.related=trafficView->related;c.protocolSearching=[this]{return trafficView->searching();};
     c.trafficSeq=[this]{return trafficView->selected();};
     c.streams=isoToggle;c.stream=streams->choose;c.warnings=streams->warnings;
+    c.profile=streams->profile;
+    c.audioTargets=streams->wave->targets;
+    c.audio=[this](const AudioAction &action){return streams->wave->apply(action);};
+    c.configureStreams=[this](const QString &path,const QJsonArray &value){
+        try{
+            return replayStreams(path.isEmpty()?iso::parseProfile(value):iso::readProfile(path),path);
+        }catch(const Failure &e){return e.text;}
+    };
+    c.streamCandidates=[this]{
+        return success && streamData?streamData->survey.json():QJsonArray{};
+    };
     c.retention=retention;c.applyRetention=retentionEditor->apply;c.preview=simulate;c.estimate=estimate;
     c.editor=edit;c.event=editor->eventBox;c.applyEvent=editor->apply;c.stats=statView;c.bus=busToggle;
     c.trigger=jumpTrigger;c.events=streams->table;c.locate=streams->jump;c.metric=streams->metric;
@@ -455,14 +475,18 @@ void Scope::bindAgent(){
 QJsonObject Scope::sessionStatus() const {
     QJsonObject j{
         {"state",state->text()},{"busy",busy},{"ok",success},{"valid",!invalid},
-        {"file",current},{"page",currentPage+1},{"pages",pageCount},{"filterPending",filterTimer.isActive()},
-        {"live",busy && session && session->job.ms>0},{"receiving",busy && session && session->receiving.load()},
+        {"file",current},{"replayError",replayError},{"streamProfile",streamProfile},{"streamConfig",streamConfig},
+        {"page",currentPage+1},{"pages",pageCount},{"filterPending",filterTimer.isActive()},
+        {"live",busy && session && activeSession()->job.ms>0},{"receiving",busy && session && activeSession()->receiving.load()},
         {"last",stats.last},{"matches",model.rowCount()},{"packets",double(stats.packets)},
         {"busEvents",double(stats.busTotal)},{"blindTicks",double(stats.blindTicks)},
         {"filtered",double(stats.filtered)},{"lost",double(stats.lost)},{"errors",double(stats.errors)},
         {"sliced",double(stats.sliced)},{"summarizedNak",double(stats.summarizedNak)},{"packedNak",double(stats.packedNak)},{"omitted",double(stats.omitted)},
         {"gaps",double(stats.gaps)},{"message",info->text()}
     };
+    QJsonArray addresses;
+    if(success && streamData)for(int a:streamData->survey.addresses.keys())addresses.append(a);
+    j["streamAddresses"]=addresses;
     int n=table->currentIndex().row();
     if(n>=0 && n<model.rowCount()){
         const auto &p=model.row(n);
@@ -514,8 +538,8 @@ void Scope::bind(){
     connect(go,&QPushButton::clicked,this,&Scope::start);
     connect(stop,&QPushButton::clicked,this,[=]{
         if(!busy)return;
-        session->stop=true;stop->setEnabled(false);state->setText("正在停止");
-        message(session->job.ms?"正在收尾并写入归档…":"正在取消读取…");
+        activeSession()->stop=true;stop->setEnabled(false);state->setText("正在停止");
+        message(activeSession()->job.ms?"正在收尾并写入归档…":"正在取消读取…");
     });
     connect(open,&QPushButton::clicked,this,[=]{
         QString s=QFileDialog::getOpenFileName(this,"打开 USB 抓包",current.isEmpty()?dir:QFileInfo(current).absolutePath(),"USB 归档 (*.uba)");
@@ -582,7 +606,22 @@ void Scope::start(){
     }catch(const Failure &e){message(e.text,true);return;}
     launch(j);
 }
-void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
+QString Scope::replayStreams(const QVector<iso::Format> &formats,const QString &source){
+    if(busy || !success)return "请先完成归档分析";
+    const QFileInfo archive(current);
+    if(!archive.isFile() || !archive.isReadable())return "无法读取当前归档";
+    try{
+        replay=std::make_unique<StreamReplay>(services,current,formats,source);
+    }catch(const Failure &e){return e.text;}
+    catch(const std::exception &e){return QString::fromLocal8Bit(e.what());}
+    replayError.clear();busy=true;
+    streams->wave->stop();streams->setEnabled(false);
+    state->setText("重新分析");progress->setValue(0);setState();
+    message("正在重新分析等时端点…");
+    return {};
+}
+void Scope::launch(const Job &job){
+    replayError.clear();streamProfile.clear();streamConfig={};
     trafficView->display({},false);
     streamData.reset();streams->display({},false);
     statView->setChecked(false);statTable->setRowCount(0);
@@ -592,17 +631,38 @@ void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
     state->setText(job.ms?"●  采集中":"正在读取");progress->setValue(0);clock->clear();
     model.replace({});showStats();updateTable(true);setState();
     message(job.ms?"自动保存至 "+dir:"校验块并建立页索引…");
-    auto run=services.createAnalysis(preset);
+    auto run=services.createAnalysis({});
     traffic=std::move(run.traffic);
     streamAnalyzer=std::move(run.streams);
     elapsed.start();session=std::make_shared<Session>(job,std::move(run.sinks),services.backend.opener());
 }
 void Scope::tick(){
     if(!busy)return;
-    bool live=session->job.ms;
+    bool live=activeSession()->job.ms;
     if(live)clock->setText(QString("%1 s").arg(elapsed.elapsed()/1000.,0,'f',1));
     Update u;
-    if(!session->take(u)) return;
+    const bool replacing=bool(replay);
+    if(replacing){
+        if(!replay->take(u))return;
+        progress->setValue(u.percent);
+        if(!u.finished)return;
+        auto candidate=std::move(replay);
+        streams->setEnabled(true);
+        if(!u.error.isEmpty()){
+            replayError="归档重新分析失败 "+u.error;
+            busy=false;progress->setValue(100);state->setText("保留上次结果");
+            message(replayError,true);setState();
+            if(closing)close();
+            return;
+        }
+        session=std::move(candidate->session);
+        traffic=std::move(candidate->run.traffic);
+        streamAnalyzer=std::move(candidate->run.streams);
+        streamConfig=std::move(candidate->config);
+        streamProfile=std::move(candidate->source);
+        clearPreview();
+        statView->setChecked(false);statTable->setRowCount(0);
+    }else if(!session->take(u))return;
     stats=u.stats;model.hz=stats.hz?stats.hz:60000000;
     auto snapshot=streamAnalyzer->latest();
     trafficView->display(traffic->latest(),u.finished && u.error.isEmpty() && stats.last,snapshot,session);
@@ -611,7 +671,7 @@ void Scope::tick(){
         streams->display(streamData,u.finished && u.error.isEmpty() && stats.last);
     }
     progress->setValue(u.percent);
-    bool reset=currentPage!=u.page;
+    bool reset=replacing || currentPage!=u.page;
     currentPage=u.page;
     if(reset)model.replace(std::move(u.rows),u.trailingNak);else model.add(u.rows,u.trailingNak);
     if(stats.watchCause && stats.triggerSeq)model.highlight(stats.triggerSeq,stats.triggerRule);
@@ -702,7 +762,7 @@ void Scope::updateTable(bool reset){
         if(n) select(0);else table->clearSelection();
         showDetails();
     }
-    if(busy && session && session->job.ms && follow->isChecked() && n) {
+    if(busy && session && activeSession()->job.ms && follow->isChecked() && n) {
         table->selectRow(n-1);table->scrollToBottom();
     }
     graph->refresh();
@@ -764,6 +824,7 @@ void Scope::showDetails(){
         details->setText(model.packets.isEmpty()?"开始采集或拖入 .uba 文件，选择数据包查看协议字段。":"当前页没有匹配的数据包。可更改 Filter 或切换页码。");return;
     }
     auto &p=model.row(i);const auto b=p.raw.constData();int n=p.raw.size();
+    if(!busy && !isoToggle->isChecked())streams->highlight(p);
     detailTitle->setText("包详情    #"+QString::number(p.seq));
     QString html="<div style='font-size:16px;color:"+accent(p).name()+"'><b>"+pidName(p.pid)+
         "</b> &nbsp; "+QString::number(p.wireSize())+" B &nbsp; "+(p.speed==2?"HS":p.speed==1?"FS":"")+"</div>";

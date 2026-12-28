@@ -25,6 +25,11 @@ try {
     foreach ($name in 'Qt5Core','Qt5Gui','Qt5Widgets','Qt5Network','Qt5Concurrent') {
         Copy-Item -LiteralPath "$QtBin\$name.dll" -Destination $dest -Force
     }
+    if (Test-Path "$QtBin\Qt5Multimedia.dll") {
+        Copy-Item -LiteralPath "$QtBin\Qt5Multimedia.dll" -Destination $dest -Force
+        New-Item -ItemType Directory -Force -Path "$dest\audio" | Out-Null
+        Copy-Item -LiteralPath "$QtBin\..\plugins\audio\qtaudio_windows.dll" -Destination "$dest\audio" -Force
+    }
     foreach ($name in 'libgcc_s_seh-1','libstdc++-6','libwinpthread-1') {
         Copy-Item -LiteralPath "$MingwBin\$name.dll" -Destination $dest -Force
     }

@@ -60,7 +60,9 @@ class Window:
                 guard["follow"] = s["follow"]
             if not s["busy"]:
                 guard.update({k: s[k] for k in ("page", "matches", "row", "seq", "bus", "streams",
-                                                "stream", "metric", "warnings", "eventRow", "eventSeq",
+                                                "streamProfile", "streamConfig", "stream", "metric", "warnings", "eventRow", "eventSeq",
+                                                "audioRange", "audioSelection", "audioViewport", "audioChannel", "audioOrigin", "audioGain", "audioLoop",
+                                                "audioScale", "audioLow", "audioHit",
                                                 "traffic", "trafficQuery", "trafficSeq", "protocolMode",
                                                 "protocolPage", "protocolSearching", "protocolNak",
                                                 "protocolFold", "timing", "plotSpan", "protocolRow",
@@ -91,9 +93,11 @@ TOOLS = [
      "description": "Inspect the enabled USB Scope window, controls, current state and screenshot. Review before acting.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "scope_step",
-     "description": "Perform one visible in-app action after observing. Inspect both PNGs, state and checks before the next action. On failure observe again. Use only the commands listed by scope_observe.",
+     "description": "Perform one visible in-app action after observing. Inspect both PNGs, state and checks before the next action. On failure observe again. Use only the commands listed by scope_observe. After open and streams on, loadStreams accepts an absolute local JSON path and waits for archive reanalysis. setStreams accepts the endpoint array directly. Read streamConfig, streamAddresses and streamCandidates for current manual settings and observed traffic. For PCM use metric 3, audioChannel all or 1-based, audioRange all or start:end (zero-based frames, exclusive end), audioViewport all or selection or start:end (view only), audioLocate data:0 / token:0 / sof:0 / packet:seq / control:seq. exportWav requires a new absolute local .wav path. Only use audioPlay or export audio when requested.",
      "inputSchema": {"type": "object", "required": ["op"], "additionalProperties": False,
-                     "properties": {"op": {"type": "string"}, "value": {"type": "string"},
+                     "properties": {"op": {"type": "string"}, "value": {"oneOf": [
+                         {"type": "string"}, {"type": "array", "items": {"type": "object"},
+                                              "minItems": 1, "maxItems": 32}]},
                                     "expect": {"type": "object", "description": "Exact expected state fields after the action."}}}},
 ]
 

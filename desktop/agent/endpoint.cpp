@@ -34,12 +34,13 @@ void Endpoint::reply(Id id,const QJsonObject &body) {
     s->disconnectFromServer();
 }
 void Endpoint::accept() {
+    constexpr int maxRequest=160*1024; // profile, previous profile guard and other controls
     while (auto s=server.nextPendingConnection()) {
         if (clients.size()>=8) { s->abort();s->deleteLater();continue; }
         const Id id=++serial;
         s->setParent(this);
         clients.insert(id,s);
-        s->setReadBufferSize(8192);
+        s->setReadBufferSize(maxRequest);
         connect(s,&QLocalSocket::disconnected,this,[this,id,s]{
             clients.remove(id);
             if (cancelled) cancelled(id);
@@ -48,13 +49,13 @@ void Endpoint::accept() {
         auto read=[this,id,s]{
             if (s->property("used").toBool()) return;
             if (!s->canReadLine()) {
-                if (s->bytesAvailable()>=8192) s->abort();
+                if (s->bytesAvailable()>=maxRequest) s->abort();
                 return;
             }
             s->setProperty("used",true);
             auto doc=QJsonDocument::fromJson(s->readLine());
             auto obj=doc.object();
-            if (!obj.value("op").isString() || (obj.contains("value") && !obj.value("value").isString())
+            if (!obj.value("op").isString() || (obj.contains("value") && !obj.value("value").isString() && !obj.value("value").isArray())
                 || (obj.contains("expect") && !obj.value("expect").isObject())
                 || (obj.contains("guard") && !obj.value("guard").isObject())) {
                 reply(id,{{"error","无效的 JSON 请求"}});

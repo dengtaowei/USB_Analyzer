@@ -2,12 +2,14 @@
 #include "agent.h"
 #include <QtWidgets>
 
+namespace scopeui { struct AudioAction; }
+
 // Explicit view ports. No decoder, archive, USB, or private window access.
 struct ScopeControls {
     QLabel *estimate;
     QPushButton *retention,*applyRetention,*preview;
     QPushButton *start,*stop,*open,*reset,*previous,*next,*toggle,*report;
-    QPushButton *streams,*locate,*trigger,*editor,*applyEvent,*stats,*bus,*traffic;
+    QPushButton *streams,*profile,*locate,*trigger,*editor,*applyEvent,*stats,*bus,*traffic;
     QLineEdit *trafficQuery;
     QPushButton *trafficJump;
     QPushButton *transaction,*related;
@@ -23,6 +25,8 @@ struct ScopeControls {
     std::function<quint64()> trafficSeq;
     QComboBox *event;
     QComboBox *stream,*metric;
+    QMap<QString,QWidget*> audioTargets;
+    std::function<QString(const scopeui::AudioAction&)> audio;
     QCheckBox *warnings;
     QTableView *events;
     QComboBox *speed,*mode,*presets,*pid,*address,*endpoint;
@@ -34,6 +38,8 @@ struct ScopeControls {
     QLabel *banner,*matchLabel;
     std::function<QJsonObject()> session;
     std::function<void(const QString&)> load;
+    std::function<QString(const QString&,const QJsonArray&)> configureStreams;
+    std::function<QJsonArray()> streamCandidates;
     std::function<void(int)> select;
     std::function<quint64(int)> sequence;
 };

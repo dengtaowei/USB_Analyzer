@@ -3,6 +3,7 @@
 #include "agent/observation.h"
 #include "agent/journal.h"
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QLineEdit>
 #include <functional>
 #include <memory>
@@ -33,6 +34,8 @@ public:
     QString report() const {return journal.path()+"/index.html";}
     Controls controls;
     QMap<QString,Factory> commands;
+    QMap<QString,std::function<Plan(const QJsonArray &,const QJsonObject &)>> arrayCommands;
+    std::function<void(QJsonObject &)> inspect;
     std::function<QJsonObject()> status;
     std::function<void(QString)> announce;
 private:

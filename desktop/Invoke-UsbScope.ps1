@@ -15,13 +15,27 @@ if (-not $ProcessId) {
     if ($instances.Count -ne 1) { throw 'Open one UsbScope window with AI enabled, or supply -ProcessId.' }
     $ProcessId = $instances[0].Id
 }
-if ($Action -eq 'open') { $Value = (Resolve-Path -LiteralPath $Value).ProviderPath }
+if ($Action -in @('open', 'loadStreams')) { $Value = (Resolve-Path -LiteralPath $Value).ProviderPath }
+$op = switch ($Action) {
+    'loadStreams' { 'loadStreams' }
+    'setStreams'  { 'setStreams' }
+    default {
+        $named = @('audioRange','audioViewport','audioChannel','audioOrigin','audioScale','audioLow','audioGain',
+                   'audioLoop','audioPlay','audioLocate','exportWav','exportGainWav','exportFilledWav')
+        if ($Action -in $named) { $named | Where-Object { $_ -eq $Action } }
+        else { $Action.ToLowerInvariant() }
+    }
+}
 $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', "UsbScope-UI-$ProcessId", [IO.Pipes.PipeDirection]::InOut,
     [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Identification)
 try {
     $pipe.Connect(2000)
     $encoding = [Text.UTF8Encoding]::new($false)
-    $request = @{op=$Action.ToLowerInvariant();value=$Value;guard=($Guard | ConvertFrom-Json);expect=($Expect | ConvertFrom-Json)}
+    $request = @{op=$op;value=$Value;guard=($Guard | ConvertFrom-Json);expect=($Expect | ConvertFrom-Json)}
+    if ($op -eq 'setStreams') {
+        if (-not $Value.TrimStart().StartsWith('[')) { throw 'Expected a JSON array of endpoints.' }
+        $request.value = @($Value | ConvertFrom-Json)
+    }
     $wire = $encoding.GetBytes((ConvertTo-Json -Depth 6 -Compress -InputObject $request) + [char]10)
     $pipe.Write($wire, 0, $wire.Length)
     $pipe.Flush()

@@ -1,22 +1,11 @@
 #include "iso.h"
 #include <QJsonArray>
-#include <QJsonDocument>
-#include <QFile>
-#include <QSet>
 
 namespace uba::iso {
-QString Format::name()const{
-    switch(kind){
-    case Kind::Video:return "UVC";
-    case Kind::Audio:return version==2?"UAC2":"UAC1";
-    case Kind::Feedback:return "Feedback";
-    default:return "ISO";
-    }
-}
 QString Stream::title()const{
-    return QString("%1   ·   设备 %2   EP%3 %4   ·   IF%5 / Alt %6")
+    return QString("%1   ·   设备 %2   EP%3 %4   ·   %5")
         .arg(fmt.name()).arg(fmt.addr).arg(fmt.endpoint&15).arg(fmt.in()?"IN":"OUT")
-        .arg(fmt.iface).arg(fmt.alt);
+        .arg(fmt.iface<0?"接口未知":QString("IF%1 / Alt %2").arg(fmt.iface).arg(fmt.alt));
 }
 double Report::sofPpm()const{
     return sofTicks?(double(sofNominalNs)*hz/1e9/sofTicks-1)*1e6:0;
@@ -37,7 +26,7 @@ QJsonObject Report::json() const {
             {"bytes",double(s.bytes)},{"missing_slots",double(s.missing)},{"without_data",double(s.noData)},
             {"invalid",double(s.invalid)},{"uncertain",double(s.uncertain)},
             {"sliced",double(s.sliced)},
-            {"startup_zlp",double(s.startZlp)},{"running_zlp",double(s.runZlp)},{"all_zero",double(s.allZero)},
+            {"zlp_total",double(s.zlpCount())},{"unknown_zlp",double(s.unknownZlp)},{"startup_zlp",double(s.startZlp)},{"running_zlp",double(s.runZlp)},{"all_zero",double(s.allZero)},
             {"pcm_frames",double(s.samples)},{"misaligned",double(s.misaligned)},
             {"frames",double(s.frames)},{"eof_intervals",double(s.eofIntervals)},{"damaged_frames",double(s.damaged)},{"partial_frames",double(s.partial)},
             {"device_errors",double(s.deviceErrors)},{"header_only",double(s.headerOnly)},
@@ -46,6 +35,7 @@ QJsonObject Report::json() const {
             {"feedback_hz",s.feedbackHz},{"first_warning",double(s.firstWarning)},
             {"events_omitted",double(s.omitted)},{"points_omitted",double(s.omittedPoints)}
         };
+        if(f.kind==Kind::Audio)j["audio"]=s.audio.summary(f,hz);
         if(s.rateTicks)j[f.kind==Kind::Video?"fps":"measured_hz"]=s.rate(hz);
         if(f.kind==Kind::Audio && s.busTicks)j["bus_hz"]=s.nominalRate();
         QJsonObject hist;
@@ -89,41 +79,21 @@ QJsonObject Report::json() const {
     if(sofTicks)root["sof_ppm"]=sofPpm();
     return root;
 }
-QVector<Format> readProfile(const QString &path){
-    QFile file(path);
-    require(file.open(QIODevice::ReadOnly) && file.size()<=65536,"无法读取等时端点配置");
-    auto array=QJsonDocument::fromJson(file.readAll()).array();
-    require(!array.isEmpty() && array.size()<=32,"配置应为 1 至 32 个端点的 JSON 数组");
-    QSet<int> used;
-    QVector<Format> result;
-    for(auto v:array){
-        auto o=v.toObject();
-        Format f;f.manual=true;
-        auto read=[&](QString key,int min,int max,int fallback=-1){
-            int n=o.contains(key)?o[key].toInt(-1):fallback;
-            require(n>=min && n<=max,"端点配置字段无效 "+key);
-            return n;
-        };
-        f.addr=read("address",1,127);f.endpoint=read("endpoint",1,143);
-        require(!(f.endpoint&112) && (f.endpoint&15) && !used.contains(f.key()),"端点地址无效或重复");
-        used.insert(f.key());
-        auto speed=o["speed"].toString("HS");
-        require(speed=="HS" || speed=="FS","速度应为 HS 或 FS");f.speed=speed=="HS"?2:1;
-        f.interval=read("interval",1,16);f.maxPacket=read("max_packet",1,f.speed==2?1024:1023);
-        f.transactions=read("transactions",1,f.speed==2?3:1,1);
-        QString kind=o["kind"].toString();
-        if(kind=="UVC"){
-            f.kind=Kind::Video;f.encoding=o["encoding"].toString();
-            f.frame100ns=read("frame_interval_100ns",0,100000000,0);
-            f.width=read("width",0,65535,0);f.height=read("height",0,65535,0);
-        }else if(kind=="UAC1" || kind=="UAC2"){
-            f.kind=Kind::Audio;f.pcm=true;f.version=kind=="UAC2"?2:1;
-            f.channels=read("channels",1,255);f.slot=read("slot_bytes",1,8);
-            f.bits=read("bits",1,f.slot*8,f.slot*8);f.rate=read("sample_rate",0,10000000,0);
-        }else if(kind=="Feedback")f.kind=Kind::Feedback;
-        else require(kind=="ISO","未知等时流类型");
-        result.append(f);
+QJsonObject Audio::summary(const Format &f,u64 hz)const{
+    QJsonObject j{{"frames",double(pcm.frames)},{"channels",levelsJson(pcm.total,f)},{"gaps",double(pcm.gaps.size())},
+        {"full",timing.full.json(f,hz)},{"active",timing.active.json(f,hz)},{"leading_zlp",double(timing.leading)},
+        {"unanchored_frames",double(timing.unanchoredFrames)},{"unanchored_services",double(timing.unanchoredServices)},
+        {"capture_breaks",double(timing.captureBreaks)},{"segments",double(timing.segments)},{"checksum_errors",double(timing.checksumErrors)},{"capture_gaps",double(timing.captureGaps)},
+        {"first_data",double(timing.firstData)},{"first_pcm",double(timing.firstPcm)},{"first_pcm_tick",double(timing.firstPcmTick)},
+        {"activation_seq",double(timing.activation)},{"controls",controls.historyJson(f)},{"state",controls.stateJson(f)}};
+    QJsonObject anchors;
+    for(auto i=pcm.firstByReason.cbegin();i!=pcm.firstByReason.cend();++i)anchors[i.key()]=i->json(hz);
+    j["first_by_reason"]=anchors;
+    if(!error.isEmpty())j["error"]=error;
+    if(timing.activation){
+        auto latency=[&](QString key,u64 tick){if(tick>=timing.activationTick)j[key]=double(tick-timing.activationTick)*1000/hz;};
+        latency("token_ms",timing.firstTokenTick);latency("data_ms",timing.firstDataTick);latency("pcm_ms",timing.firstPcmTick);
     }
-    return result;
+    return j;
 }
 }

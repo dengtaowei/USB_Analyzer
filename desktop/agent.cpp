@@ -28,6 +28,7 @@ void Agent::disable(){
 }
 QJsonObject Agent::info() const{
     auto state=status();
+    if(inspect)inspect(state);
     state["animating"]=bool(current);
     state["protocol"]=2;
     state["reviewDir"]=journal.path();
@@ -54,12 +55,13 @@ void Agent::process(Endpoint::Id id,const QJsonObject &req){
             auto obs=observe(window,controls,result);
             result["png"]=QString::fromLatin1(obs.png().toBase64());
             result["controls"]=obs.controls;
-            result["commands"]=QJsonArray::fromStringList(commands.keys());
+            result["commands"]=QJsonArray::fromStringList(commands.keys()+arrayCommands.keys());
         }
         server.reply(id,result);return;
     }
-    if(current || !obstruction().isEmpty() || !commands.contains(op)){
-        result["error"]=current?"另一操作正在执行":!commands.contains(op)?"不支持的操作":obstruction();
+    const bool known=commands.contains(op) || arrayCommands.contains(op);
+    if(current || !obstruction().isEmpty() || !known){
+        result["error"]=current?"另一操作正在执行":!known?"不支持的操作":obstruction();
         server.reply(id,result);return;
     }
     current=std::make_unique<Step>();
@@ -69,7 +71,14 @@ void Agent::process(Endpoint::Id id,const QJsonObject &req){
     step.name=QString("%1").arg(++serial,4,10,QChar('0'));
     step.before=observe(window,controls,status());
     try{
-        step.plan=commands[op](req["value"].toString(),step.before.state);
+        const auto value=req["value"];
+        if(arrayCommands.contains(op)){
+            check(value.isArray(),op+" 的 value 应为 JSON 数组");
+            step.plan=arrayCommands[op](value.toArray(),step.before.state);
+        }else{
+            check(!value.isArray(),op+" 的 value 应为字符串");
+            step.plan=commands[op](value.toString(),step.before.state);
+        }
         auto &plan=step.plan;
         validate(step.before.state);
         auto ctrl=step.before.controls[plan.target].toObject();

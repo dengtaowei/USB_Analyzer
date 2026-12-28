@@ -127,9 +127,37 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 - **可信度**缺失 SOF、序号跳变、复位、汇总区间和损坏事务会打断连续性。开启 SOF 汇总会省略部分 SOF，建议对时序分析使用 RAW。分析仪不能排除 PHY 漏收，也不能证明 OUT 数据已被设备播放。定位主机软件丢帧还需要对照驱动、V4L2 或 ALSA 记录。
 - **长录制**每次最多跟踪 128 条流，每条最多保留 4096 个事件（普通事件达到 3072 后给提示留空间）和最近约 8 千个曲线点。计数保持累加，省略量写入 JSON。分析不缓存完整媒体帧。原始文件仍随时间增长，请留足空间。
 
+### UAC 波形、速率与原始音频
+
+在“等时分析”中选择 IN 录音或 OUT 播放流，切换到“音频波形”。反馈端点有独立的时钟曲线。未枚举时请核对协议、声道、有效位、子槽字节数和标称采样率。掌握可靠的接口映射时，可以在端点配置中同时填写 `interface` 与 `alt`。缺少映射时保留“未知”。仅在成功的 SET_INTERFACE 与映射一致时才据此确认启流，启动延迟从状态阶段完成时刻量起。
+
+- **定位**　波形使用抓包时间轴，可切换为首个有效样本相对时间。滚轮缩放、右拖平移或双击查看全程只改变视图。左拖设置试听和导出选区。“查看选区”回到选段，“全选”明确选取整条流。跨区定位只移动视图，保留原选段。单击波形定位 DATA，返回等时分析后可用 SOF、令牌和 DATA 按钮切换证据。选中原始 DATA 后切回对应流的波形可查看高亮范围。点紫色包号可跳到控制事务。点击零长服务的空白区域可查看该 DATA，缺口与无 PCM 区域不会跳到下一段样本。右侧统计可向下滚动查看各类首个零长包和控制记录。
+- **电平**　各声道显示峰值、RMS、直流偏置和达到正负满量程的样本数。波形上方显示当前视图的统计值。括号内为 dBFS，参考值为 2 的“有效位数减一”次方，零幅度在 JSON 中以 null 表示。橙色标出低于设定门限且持续足够长的区间，灰线表示全零，红线表示零长，虚线标记数据缺口。全程预览按桶汇总，放大后可看原始细节。低电平不能证明麦克风故障、静音或实际声学表现。
+- **速率**　原有 `bus_hz` 和 `measured_hz` 按连续相邻服务的前一包计数，末包没有下一包作时间参考。`audio.full` 的总线速率按所有有效服务周期和采样帧计算，`audio.active` 从每个连续段首个完整非空 PCM 开始，保留运行零长包和正常长度的全零数据。`cycles` 是服务周期数，`clock_intervals` 是按分析仪时钟计算的相邻间隔数。缺口两侧分别计算。首窗说明会列出零长服务和相对标称的帧差。未确认的零长包计入总数，不能据此认定为运行丢包。
+- **缺口和 SOF**　采集缺口清除未完成的事务。后续新令牌和通过校验的完整 DATA 可独立还原 PCM。缺少 SOF 时保留包号和帧索引，标记 SOF 为 0，禁用 SOF 跳转，不纳入速率、抖动、缺期推断或补静音。HS 多事务此时仅接受达到配置事务数且 PID 顺序完整的组。无 SOF 服务及可还原帧数分别见 `audio.unanchored_services`、`audio.unanchored_frames`。`audio.capture_gaps` 统计流跟踪期间收到的原始 GAP 条数，`audio.capture_breaks` 将其间未出现本端点令牌的连续 GAP 计为一个缺口区间。
+- **控制**　控制记录区分写入、读回、STALL、缺口和未完成请求。只有成功且载荷可解析的请求才更新状态。通道 0 是主通道。未观察到的状态显示未知。没有完整描述符时，设备级的控制记录只作为上下文，无法据此证明信号路由。采样率改变时分成不同的流，按流分别导出。
+- **试听和保存**　试听默认关闭，可选声道、循环、暂停和独立增益，试听使用 16 位输出。WAV 按当前音频流的选区导出全部原始声道。默认不重采样、不补零、不归一化，保留全零数据，排除校验失败、截断和未对齐的载荷。零长度 DATA 不产生采样帧。24 位占 4 字节使用左对齐有效位和 WAVE_FORMAT_EXTENSIBLE。增益副本可能削波。可选补静音仅对连续调度下已知时长、标称采样帧数为整数的缺失服务或运行零长服务生效。所有导出都生成同路径追加 `.gaps.json` 的清单，包含时间、包号、原因、时长确定性和实际插入帧数。两个文件均须使用新路径。
+- **本地数据**　分析过程中完整 PCM 分块存放在本机临时索引，随会话释放，内存保留有界预览。只有手动导出才生成 WAV。报告和 AI 状态不嵌入 PCM，原始包截图仍可能显示载荷，请妥善保管。
+
+命令行示例从第 1 条流导出前 48,000 帧。省略 `--audio-range` 导出全程。范围从 0 起算，包含起始帧，不含终止帧。可用 `--gain-db 6` 或 `--fill-silence` 显式选择处理方式。
+
+```bash
+./build/qt-linux/bin/UsbScope --inspect "/数据/录音.uba" --streams "/数据/端点.json" \
+    --json "/数据/报告.json" --stream 1 --wav "/数据/录音 片段.wav" --audio-range 0:48000
+```
+
 ### 中途抓包和自动化
 
-没有枚举时，回放后点击“指定端点…”加载 JSON 并重新分析。只对当前归档生效。以下是两个示例端点，按自己的抓包修改。endpoint 是十进制 bEndpointAddress，129 表示 EP1 IN，1 表示 EP1 OUT。interval 填描述符的 bInterval，max_packet 是单次事务上限，transactions 是每周期最多的事务数。手动配置无法证明何时启流，首批零长包标为未确认。
+没有枚举时，打开归档，等回放结束后进入“等时分析”，点击“指定端点…”。
+
+1. 窗口优先列出有效数据包最多的候选端点。选择设备地址、端点编号和方向，也可直接输入地址和编号。速度、最大包长、bInterval 和每周期事务数可按实际设备调整。FS 每周期固定为 1 次事务，HS 可选 1 至 3 次。
+2. 核对协议和媒体参数。新建时默认 UAC1、48 kHz、双声道、16 bit、每声道 2 字节，请按设备修改。采样率和声道数可手动输入。选择 UVC 后可改视频格式、分辨率和帧率。
+3. 用“添加端点”和“删除端点”管理多条配置，点左侧列表切换编辑。“确定”会重新分析当前归档，再次打开窗口可继续编辑。“取消”放弃本次修改。删除所有手动端点后确定，恢复仅按枚举识别。重新打开归档或开始新采集也会清空手动配置。
+4. 窗口内的“导入 JSON”替换编辑中的端点列表，确定后生效。“导出 JSON”保存可再次导入的配置。等时分析主界面上的“导出 JSON”仍保存分析报告。
+
+**如何理解推荐值**　候选来自整份归档，可能包括批量或中断端点。包长分布只统计能与令牌配对的有效数据包，悬停在实测行可查看分布。最大包长取观测到的最大载荷。服务周期按最常见的服务间隔统计，显示该组相邻服务起始令牌的平均时间差。同一高速微帧内的多次事务按一次服务统计。推荐值无法替代描述符，未观测到的长包、丢包或缺失 SOF 都可能影响推断。
+
+以下是两个示例端点，按自己的抓包修改。endpoint 是十进制 bEndpointAddress，129 表示 EP1 IN，1 表示 EP1 OUT。interval 填描述符的 bInterval，max_packet 是单次事务上限，transactions 是每周期最多的事务数。手动配置无法证明何时启流，首批零长包标为未确认。
 
 ```json
 [
@@ -175,9 +203,69 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 
 Windows 命名管道和 Linux 本地套接字均使用 `UsbScope-UI-进程号`，每次连接传输一行 UTF-8 JSON，收到回复后再发下一条。协议版本为 2。只读请求有 `status`、`observe` 和兼容的 `snapshot`。动作请求可带 `guard` 和 `expect` 对象，分别逐字段校验操作前后的状态。带 `"frames":true` 时一并返回两张 Base64 PNG。动作失败时先检查 `error` 和 `review.failures`。
 
-可用操作包括 open（本地 .uba 绝对路径）、mode（raw 或 filter）、preset（poll、sof、idle、quiet、uvc、uac、enum、offset）、hardware、trigger、duration（秒）、start、stop、filter、reset、pid、addr、ep、sof（隐藏 SOF）、errors、follow、row（从 1 开始）、next 和 prev。参数 value 用字符串，布尔值为 on 或 off，筛选下拉框用星号恢复全部。
+可用操作包括 open（本地 .uba 绝对路径）、mode（raw 或 filter）、preset（poll、sof、idle、quiet、uvc、uac、enum、offset）、hardware、trigger、duration（秒）、start、stop、filter、reset、pid、addr、ep、sof（隐藏 SOF）、errors、follow、row（从 1 开始）、next 和 prev。除 `setStreams` 使用数组外，参数 value 用字符串，布尔值为 on 或 off，筛选下拉框用星号恢复全部。
 
-等时调试操作包括 `streams on/off`、`stream N`、`metric N`、`warnings on/off`、`event N` 和 `locate`。编号从 1 开始。先读取 streamCount、streamKind、eventCount 和 eventSeq，再选择或定位。请用实际包号验证定位，分页会对齐归档块边界。
+### 联调中指定等时端点
+
+抓包缺少枚举过程时，先打开归档并切换到等时分析，再用 `loadStreams` 加载[端点配置](#中途抓包和自动化)。它直接读取本机的 `.json` 绝对路径，支持中文和空格，无需操作文件对话框。配置最多 64 KiB，包含 1 至 32 个端点。Windows 可用 `C:/抓包/音频 端点.json`，或在 PowerShell 中运行 `& .\Invoke-UsbScope.ps1 loadStreams 'C:\抓包\音频 端点.json'`。
+
+以下示例假设第 1 条流是 UAC1 音频。逐条发送，每次等到 `checked` 为 `true` 再继续。
+
+```jsonl
+{"op":"open","value":"/home/dengtw/中途 抓包.uba"}
+{"op":"streams","value":"on"}
+{"op":"loadStreams","value":"/home/dengtw/ep1.json"}
+{"op":"stream","value":"1","expect":{"streamKind":"UAC1"}}
+{"op":"metric","value":"1"}
+{"op":"metric","value":"2"}
+{"op":"event","value":"1"}
+{"op":"locate"}
+```
+
+也可以将上面的 `loadStreams` 一步换成 `setStreams`，直接传入 1 至 32 个端点组成的 JSON 数组，无需创建文件。
+
+```json
+{
+  "op": "setStreams",
+  "value": [
+    {"kind":"UAC1","address":1,"endpoint":1,"speed":"FS","interval":1,"max_packet":192,"transactions":1,"channels":2,"slot_bytes":2,"bits":16,"sample_rate":48000}
+  ],
+  "expect": {"streamKind":"UAC1","busy":false}
+}
+```
+
+`loadStreams` 和 `setStreams` 都等到当前归档重新分析完成并刷新流列表后返回，超时为 120 秒。配置校验失败、重分析出错或取消时保留原分析结果和选中项。重分析失败的原因见 `replayError`，此时 `ok` 仍表示保留的会话可用。根据 `error` 修正配置后，先重新观察窗口再操作。
+
+在归档分析完成后用 `status`、`observe` 或 MCP 的 `scope_observe` 查询以下字段。
+
+| 字段 | 含义 |
+|---|---|
+| `streamConfig` | 当前手动端点数组，可直接用作 `setStreams` 的 value。空数组表示未指定手动端点 |
+| `streamProfile` | 通过 `loadStreams` 加载的配置路径。图形编辑或直接传数组后为空 |
+| `streamAddresses` | 归档中观察到的非零设备地址 |
+| `streamCandidates` | 按地址、端点方向和速度区分的候选项。`lengths` 为载荷字节数到包数的映射，`period_us` 为实测周期，`recommended` 只包含有依据的建议字段 |
+| `streamBusRate`、`streamRate` | 选中音频流的总线采样率、按分析仪时钟计算的采样率 |
+
+流和事件编号从 1 开始，按 `streamCount` 和 `eventCount` 选择。音频的 `metric 1` 是总线采样率，`metric 2` 是最大服务间隔偏差。`warnings on/off` 切换“只看提示”。定位后核对 `seq` 是否与选中事件的 `eventSeq` 相同。用 `streams off` 也可返回数据包视图。
+
+### 音频联调
+
+在 `streams on` 选中音频流后发送 `{"op":"metric","value":"3"}`。操作沿用截图和校验流程，无需系统对话框。执行定位后用 `streams on` 返回。只有明确需要时才试听或导出。
+
+| 操作 | value 字符串 |
+|---|---|
+| `audioRange` | 设置选区并显示它，传 `all` 或 `0:48000`，使用有效 PCM 帧序号，左闭右开 |
+| `audioViewport` | 仅调整视图，传 `all`、`selection` 或 `0:48000`，保留试听和导出选区 |
+| `audioChannel` | `all` 或从 1 开始的声道号，影响查看与试听 |
+| `audioOrigin`、`audioScale` | `capture` / `first`，自动缩放用 `on` / `off` |
+| `audioLow` | 如 `-60:100`，门限 dBFS 与持续时间 ms |
+| `audioLocate` | `data:0`、`token:0`、`sof:0` 按帧定位。仅写 `data`、`token`、`sof` 使用当前标记。`packet:2636` 按 DATA 包号查找，支持零长包。`control:2618` 跳到对应 SETUP |
+| `audioPlay`、`audioLoop`、`audioGain` | `play` / `pause` / `stop`，循环用 `on` / `off`，增益为 −60 到 60 的整数 dB |
+| `exportWav`、`exportFilledWav`、`exportGainWav` | 分别为原始、补静音、应用当前增益的独立 WAV，传入本地绝对路径 |
+
+`scope_observe` 返回 `zlp` 分类和 `audio` 摘要，包含 `full`、`active`、`channels`、`controls`、`state`、首包号和已确认的启流延迟。波形界面另有 `audioRange`（同 `audioSelection`）和 `audioLevels` 表示选区及其统计，`audioViewport` 和 `audioViewportLevels` 表示当前视图及其统计。另有 `audioHit` 包号和采样范围、`audioMultiplier` 显示倍率。导出结果见 `wav`。`audio.first_by_reason` 提供各类首个异常的令牌、结束包和 SOF 号，例如 `ZLP_UNKNOWN.end_seq` 对应首个未确认零长 DATA。控制历史按设备保留最近 256 条，当前有效状态独立保存。静音、音量等主通道摘要的 `*_scope=device` 表示设备级信息，无法证明信号路由。多个实体提供同一种主通道控制时，摘要显示未知，可按接口、实体和声道查看各自的值。
+
+同一分析会话中各音频流分别保存选区、视口、声道和定位标记。切换指标后再返回波形可恢复原选段。大范围查询和 WAV 导出在后台执行，`audioPending` 和 `wavPending` 表示任务尚未完成。联调命令会等待结果，失败时可查看 `audioQueryError` 和 `wavError`。
 
 ## 从源码构建
 
@@ -186,12 +274,12 @@ Windows 命名管道和 Linux 本地套接字均使用 `UsbScope-UI-进程号`�
 在 Ubuntu 24.04 上，从仓库根目录执行以下命令。图形程序使用 Qt 5、C++17 和 libusb 1.0。
 
 ```bash
-sudo apt install build-essential pkg-config qtbase5-dev qt5-qmake libusb-1.0-0-dev fonts-noto-cjk fonts-dejavu-core
+sudo apt install build-essential pkg-config qtbase5-dev qt5-qmake qtmultimedia5-dev libqt5multimedia5-plugins libusb-1.0-0-dev fonts-noto-cjk fonts-dejavu-core
 ./desktop/build.sh
 ./build/qt-linux/bin/UsbScope
 ```
 
-可以用 `QMAKE` 指定 Qt 5 的 qmake 路径，用 `JOBS` 限制并行编译数。只想离线分析时可以省去 libusb 开发包，用单独的目录构建，避免覆盖实时采集版。
+试听依赖 Qt Multimedia 和音频输出插件。没有安装该开发模块时仍可构建并进行离线分析及 WAV 导出。可以用 `QMAKE` 指定 Qt 5 的 qmake 路径，用 `JOBS` 限制并行编译数。只想离线分析时可以省去 libusb 开发包，用单独的目录构建，避免覆盖实时采集版。
 
 ```bash
 BUILD_DIR=build/qt-offline ./desktop/build.sh CONFIG+=usb_offline
@@ -209,15 +297,18 @@ sudo udevadm control --reload-rules
 **可选 Python 工具**　仅 Python 的实时采集和快照上传需要 PyUSB，在 Ubuntu 上可安装 `python3-usb`。Qt 程序直接使用 libusb。可用以下命令让测试套件调用本次构建的 Qt 程序。
 
 ```bash
-USB_SCOPE_EXE="$PWD/build/qt-linux/bin/UsbScope" python3 -m unittest discover -s tests
+export USB_SCOPE_EXE="$PWD/build/qt-linux/bin/UsbScope"
+USB_SCOPE_GUI_EXE="$USB_SCOPE_EXE" python3 -m unittest discover -s tests
 ```
 
-**C++ 测试**　从仓库根目录执行。USB 测试需要 libusb 开发包，使用临时 sysfs 目录和模拟 USB 调用，覆盖设备筛选、重复设备、打开前重新校验、FS/HS 端点、短读、短写、超时、断连和资源回收。会话测试独立验证归档、采集协议和分析流程。两者均可在未连接板卡时运行。
+设置 `USB_SCOPE_UAC_DIR` 为存有两份约定 UAC 实测归档的目录，可额外验证播放和录音。测试将导出文件放入临时目录，并校验原始文件未变化。
+
+**C++ 测试**　从仓库根目录执行。USB 测试需要 libusb 开发包，使用临时 sysfs 目录和模拟 USB 调用，覆盖设备筛选、重复设备、打开前重新校验、FS/HS 端点、短读、短写、超时、断连和资源回收。会话测试独立验证归档、采集协议和分析流程。端点配置窗口测试和上述 Python 联调测试使用 Qt 的 offscreen 平台插件。音频测试用 Qt Core 和 Qt Concurrent 验证控制状态、密集缺口、分流选段和异步查询取消。所有测试均可在未连接板卡时运行。
 
 ```bash
-for suite in usb session; do
+for suite in usb session profile audio; do
     mkdir -p "build/qt-$suite-tests"
-    (cd "build/qt-$suite-tests" && qmake "../../desktop/tests/$suite.pro" && make -j4 && "./test_$suite") || break
+    (cd "build/qt-$suite-tests" && qmake "../../desktop/tests/$suite.pro" && make -j4 && QT_QPA_PLATFORM=offscreen "./test_$suite") || break
 done
 ```
 
@@ -246,7 +337,12 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\desktop\build.ps
 | `scope`、`packetview.h` | 主窗口与业务连接、模型与绘制 |
 | [theme](theme/) | 基础样式、平台字体、图标及工具栏间距 |
 | `scopeagent` | 把控件和 USB 会话状态映射成可验证的联调动作 |
-| `iso/control`、`iso/engine` | EP0 配置、端点生存期、SOF、事务分组与采集边界 |
+| `iso/format`、`iso/profile`、`iso/survey` | 基础端点格式、手动配置校验与抓包候选 |
+| `iso/control`、`iso/engine` | EP0 配置、端点生存期、SOF、事务分组与采集边界分发 |
+| `iso/audiocontrol`、`iso/audiostate` | UAC 请求解码、设备有效状态、控制事件历史 |
+| `iso/pcm`、`iso/waveform`、`iso/wav` | 样本索引和统计、帧范围与波形查询、WAV 导出 |
+| `iso/audiocontroller`、`iso/waveplot`、`iso/wave` | 各流选段和异步查询、绘图、Qt 控件与交互 |
+| `agent/audioactions` | 解析音频联调指令并从相同参数生成预期状态 |
 | `iso/track`、`iso/report`、`iso/view` | 类协议统计、可复用报告、Qt 展示与原始包定位 |
 | `agent.cpp`、`agent/` | 通用调度、管道、动作标记、观察与比较、报告 |
 | `scope_mcp.py`、`scope_channel.py`、`Invoke-UsbScope.ps1` | MCP 操作、本地通道与 Windows PowerShell 客户端 |

@@ -90,10 +90,6 @@ void Control::select(Device &dev,int addr,int iface,int alt){
             e.width=wh.first;e.height=wh.second;e.encoding=cfg->encodings.value(k);
             e.frame100ns=le32(commit,4);
         }
-        if(e.kind==Kind::Audio){
-            if(e.version==1)e.rate=dev.rates.value(e.endpoint,e.rate);
-            else if(e.clock)e.rate=dev.clocks.value(e.clock,e.rate);
-        }
         open(e);
     }
 }
@@ -115,7 +111,7 @@ void Control::apply(int addr,int speed,const Request &r){
         if(!value || (d.configs.size()>=8 && !d.configs.contains(value)))return;
         d.configs[value]=parse(b,addr,speed);configured();
     }else if(r.type==0 && r.request==9){
-        d.selected=r.value;d.commits.clear();d.rates.clear();d.clocks.clear();
+        d.selected=r.value;d.commits.clear();d.audio={};
         select(d,addr,-1,0);
     }else if(r.type==1 && r.request==11){
         // A trace can start with a descriptor query after enumeration.
@@ -131,24 +127,17 @@ void Control::apply(int addr,int speed,const Request &r){
         if((r.value>>8)==2 && b.size()==2)log(Kind::Audio,"VOLUME",qint16(le16(b,0))/256.,channel+" · dB");
     }else if(r.type==0x21 && r.request==1 && r.value==0x200 && b.size()>=8 && r.index<256){
         d.commits[id]=b.left(48);
-    }else if((r.type==0x22 || r.type==0xa2) && (r.request==1 || r.request==0x81)
-             && r.value==0x100 && b.size()==3){
-        d.rates[id]=le24(b,0);frequency(addr,id,0,d.rates[id]);
-        if(r.type==0x22)log(Kind::Audio,"SAMPLE_RATE",d.rates[id],"Hz",id);
-    }else if((r.type==0x21 || r.type==0xa1) && r.request==1 && r.value==0x100 &&
-             cfg!=d.configs.cend() && cfg->clockSources.contains(r.index) &&
-             (r.index>>8) && b.size()==4 && le32(b,0)<=10000000){
-        int clock=r.index>>8;
-        d.clocks[clock]=int(le32(b,0));frequency(addr,-1,clock,d.clocks[clock]);
-        if(r.type==0x21)log(Kind::Audio,"CLOCK_RATE",d.clocks[clock],"Hz");
     }
 }
 
 void Control::feed(const Packet &p){
-    if(auto r=pipe.feed(p);r && r->completed())apply(p.addr,p.speed,*r);
+    if(auto r=pipe.feed(p)){
+        if(r->completed())apply(p.addr,p.speed,*r);
+        record(p.addr,*r);
+    }
 }
 void Control::reset(bool forget){
-    pipe.reset();
+    drain(Request::Outcome::Gap);
     if(forget)devices.clear();
 }
 }

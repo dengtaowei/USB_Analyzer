@@ -1,4 +1,5 @@
 #include "scopeagent.h"
+#include "agent/audioactions.h"
 using review::Plan;
 using review::check;
 using State=QJsonObject;
@@ -11,6 +12,20 @@ Plan action(QString target,QString label,State expected,std::function<void()> ap
 bool filtered(const State &s){return !s["filterPending"].toBool();}
 bool idle(const State &s){return !s["busy"].toBool();}
 bool ready(const State &s){return filtered(s) && idle(s);}
+bool waveformReady(const State &s){
+    if(s["audioPending"].toBool())return false;
+    check(s["audioQueryError"].toString().isEmpty(),s["audioQueryError"].toString());
+    return true;
+}
+QString localFile(QString path,const QString &suffix){
+    path=QDir::fromNativeSeparators(path);
+    check(QDir::isAbsolutePath(path) && !path.startsWith("//") && !path.startsWith(':') &&
+          !path.contains(QChar::Null) && path.endsWith(suffix,Qt::CaseInsensitive),
+          "需要本地 "+suffix+" 文件的绝对路径");
+    const QFileInfo file(path);
+    check(file.isFile() && file.isReadable(),"文件不存在或不可读 "+path);
+    return file.absoluteFilePath();
+}
 const State defaults{{"filter",""},{"pid","*"},{"addr",-1},{"ep",-1},
                      {"hideSof",true},{"hideNak",false},{"errorsOnly",false},{"valid",true}};
 }
@@ -31,6 +46,8 @@ ScopeAgent::ScopeAgent(QWidget *owner,const ScopeControls &controls)
         QDesktopServices::openUrl(QUrl::fromLocalFile(driver.report()));
     });
     driver.status=[this]{return state();};
+    // Keep per-length histograms out of the repeated animation and journal snapshots.
+    driver.inspect=[this](State &s){s["streamCandidates"]=c.streamCandidates();};
     c.banner->setTextFormat(Qt::PlainText);
     c.toggle->setCheckable(true);
     c.toggle->setToolTip("只操作本窗口。每步记录前后截图及状态，点击退出或按 Esc 立即接管。");
@@ -267,6 +284,7 @@ void ScopeAgent::bindCapture(){
 }
 void ScopeAgent::bindNavigation(){
     driver.controls["streams"]=c.streams;driver.controls["stream"]=c.stream;
+    driver.controls["loadStreams"]=c.profile;driver.controls["setStreams"]=c.profile;
     driver.controls["warnings"]=c.warnings;driver.controls["events"]=c.events->viewport();
     driver.controls["locate"]=c.locate;
     driver.controls["trigger"]=c.trigger;
@@ -283,13 +301,76 @@ void ScopeAgent::bindNavigation(){
             return action(name,box->text(),{{name,on}},[=]{if(box->isChecked()!=on)box->click();});
         };
     }
+    auto configure=[this](const State &s,const QString &file,const QJsonArray &value){
+        check(idle(s) && s["ok"].toBool() && s["last"].toBool(),"请先打开归档并等待分析完成");
+        check(s["streams"].toBool(),"请先打开等时分析");
+        const auto archive=s["file"].toString();
+        const bool direct=file.isEmpty();
+        auto label=direct?QString("指定 %1 个端点").arg(value.size()):"指定端点 "+QFileInfo(file).fileName();
+        auto p=action(direct?"setStreams":"loadStreams",label,
+                      {{"file",archive},{"streamProfile",file},{"streams",true},{"busy",false},{"ok",true},{"last",true}},
+                      [this,file,archive,value]{
+            check(state()["file"]==archive,"当前归档已改变");
+            const auto error=c.configureStreams(file,value);
+            check(error.isEmpty(),error);
+        });
+        p.settled=[](const State &state){
+            if(!ready(state))return false;
+            check(state["replayError"].toString().isEmpty(),state["replayError"].toString());
+            check(state["ok"].toBool(),"归档重新分析失败 "+state["message"].toString());
+            if(!waveformReady(state))return false;
+            const auto configured=state["streamConfig"].toArray().size();
+            check(configured>0 && state["streamCount"].toInt()>=configured,"重新分析后没有可用的等时流 "+state["message"].toString());
+            return true;
+        };
+        p.resultTarget="stream";p.requirePixels=s["streamCount"].toInt()==0;
+        p.timeoutMs=120000;return p;
+    };
+    driver.commands["loadStreams"]=[configure](QString arg,const State &s){
+        return configure(s,localFile(arg,".json"),{});
+    };
+    driver.arrayCommands["setStreams"]=[configure](const QJsonArray &value,const State &s){
+        return configure(s,{},value);
+    };
     for(QString name:{"stream","metric"}){
         auto box=name=="stream"?c.stream:c.metric;
         driver.controls[name]=box;
         driver.commands[name]=[=](QString value,const State &){
             int n=value.toInt();
             check(n>0 && n<=box->count(),"选项编号越界");
-            return action(name,"选择 "+box->itemText(n-1),{{name,n}},[=]{box->setCurrentIndex(n-1);});
+            auto p=action(name,"选择 "+box->itemText(n-1),{{name,n}},[=]{box->setCurrentIndex(n-1);});
+            p.settled=waveformReady;p.timeoutMs=120000;
+            return p;
+        };
+    }
+    for(auto name:c.audioTargets.keys()){
+        driver.controls[name]=c.audioTargets.value(name);
+        driver.commands[name]=[this,name](QString value,const State &s){
+            check(ready(s) && s["streams"].toBool() && s.contains("audioRange"),"请先选择音频流并切到 metric 3 音频波形");
+            State expected;
+            const auto command=review::audioAction(name,value,s,expected);
+            auto p=action(name,"音频波形 · "+name,expected,[this,command]{
+                const auto error=c.audio(command);check(error.isEmpty(),error);
+            });
+            p.timeoutMs=120000;
+            if(name=="audioRange" || name=="audioViewport")p.settled=waveformReady;
+            if(name=="audioLocate"){
+                p.resultTarget="packets";p.expected["streams"]=false;
+                p.settled=[](const State &s){
+                    if(!ready(s) || !waveformReady(s))return false;
+                    check(s.contains("seq") && s["seq"]==s["audioTarget"],"未定位到原始包");return true;
+                };
+            }else if(name.startsWith("export")){
+                p.settled=[value](const State &s){
+                    if(s["wavPending"].toBool())return false;
+                    check(s["wavError"].toString().isEmpty(),s["wavError"].toString());
+                    auto path=s["wav"].toObject()["path"].toString();
+                    check(path==QDir::fromNativeSeparators(value) && QFileInfo(path).size()>44 &&
+                          QFileInfo(path+".gaps.json").isFile(),"WAV 或缺口清单校验失败");
+                    return true;
+                };
+            }
+            return p;
         };
     }
     driver.commands["event"]=[this](QString value,const State &s){
@@ -305,10 +386,8 @@ void ScopeAgent::bindNavigation(){
         p.resultTarget="packets";p.settled=ready;return p;
     };
     driver.commands["open"]=[this](QString arg,const State &s){
-        QString f=QDir::fromNativeSeparators(arg);
-        check(idle(s) && QDir::isAbsolutePath(f) && !f.startsWith("//") &&
-              f.endsWith(".uba",Qt::CaseInsensitive) && QFileInfo(f).isFile(),"需要本地 .uba 文件的绝对路径");
-        f=QFileInfo(f).absoluteFilePath();
+        check(idle(s),"已有任务运行");
+        const auto f=localFile(arg,".uba");
         auto p=action("open","打开归档 "+QFileInfo(f).fileName(),{{"ok",true},{"file",f},{"last",true}},[this,f]{
             check(idle(state()),"已有任务运行");c.load(f);
         });

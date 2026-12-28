@@ -1,7 +1,8 @@
 #include "scope.h"
 #include "preview.h"
 #include "hardware.h"
-#include "iso/iso.h"
+#include "iso/profile.h"
+#include "iso/wav.h"
 #include <QJsonArray>
 #include "services.h"
 #include "filter.h"
@@ -18,7 +19,7 @@ using namespace uba;
 // Headless verification uses exactly the same session, page decoder and filter.
 static int inspect(QCoreApplication &app) {
     QCommandLineParser cli;
-    for (QString s:{"inspect","json","speed","capture-ms","stop-ms","filter","export","page","streams","hardware"})
+    for (QString s:{"inspect","json","wav","stream","audio-range","gain-db","speed","capture-ms","stop-ms","filter","export","page","streams","hardware"})
         cli.addOption({s,s,"value"});
     cli.addOption({"preview-policy","estimate FILTER packet records on a RAW archive"});
     cli.addOption({"all-sof","show SOF"});
@@ -26,6 +27,7 @@ static int inspect(QCoreApplication &app) {
     cli.addOption({"protocol-page","protocol index page (zero based)","page","0"});
     cli.addOption({"query","whole-capture protocol query","expression"});
     cli.addOption({"fold-nak","fold consecutive NAK transactions in query results"});
+    cli.addOption({"fill-silence","insert only known missing service durations"});
     cli.process(app);
     QFile result(cli.value("json"));
     if(!result.open(QIODevice::WriteOnly|QIODevice::NewOnly)) return 3;
@@ -88,7 +90,19 @@ static int inspect(QCoreApplication &app) {
         j["pids"]=pids;
         if(!update.analysisWarnings.isEmpty())
             j["analysis_warnings"]=QJsonArray::fromStringList(update.analysisWarnings);
-        if(auto report=run.streams->latest())j["iso"]=report->json();
+        auto isoReport=run.streams->latest();
+        if(isoReport)j["iso"]=isoReport->json();
+        if(cli.isSet("wav")){
+            const int index=cli.isSet("stream")?cli.value("stream").toInt()-1:0;
+            require(isoReport && index>=0 && index<isoReport->streams.size(),"无效的等时流编号");
+            const auto &stream=isoReport->streams.at(index);
+            const auto range=iso::FrameRange::parse(cli.isSet("audio-range")?cli.value("audio-range"):"all",
+                                                    stream.audio.pcm.frames);
+            bool validGain=false;
+            double gain=cli.value("gain-db").toDouble(&validGain);
+            require(!cli.isSet("gain-db") || validGain,"无效的增益");
+            j["wav"]=iso::exportWav(stream,isoReport->hz,cli.value("wav"),range,gain,cli.isSet("fill-silence"));
+        }
         bool valid=false;
         auto index=cli.value("protocol-page").toUInt(&valid);
         require(valid,"无效协议页码");

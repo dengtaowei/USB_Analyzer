@@ -125,6 +125,40 @@ public:
         }
     }
 };
+static QString audioDetails(const Stream &s){
+    auto &a=s.audio;
+    QString out="<p><b>音频定位</b></p>";
+    auto link=[&](u64 seq,QString name){
+        if(seq)out+=QString("<a href='packet:%1'>%2 #%1</a>　").arg(seq).arg(name.toHtmlEscaped());
+    };
+    link(s.first,"令牌");link(a.timing.firstData,"DATA");link(a.timing.firstPcm,"有效 PCM");
+    for(const auto &g:a.pcm.firstByReason)if(g.reason.startsWith("ZLP_")){
+        out+="<br>";link(g.first,label(g.reason));link(g.last,"DATA");
+    }
+    out+="<p><b>设备控制记录</b>　接口关联需核对</p>";
+    for(auto value:a.controls.historyJson(s.fmt)){
+        auto o=value.toObject();
+        auto code=o["code"].toString();
+        link(u64(o["seq"].toDouble()),code);
+        auto status=o["status"].toString();
+        out+=(o["action"]=="read"?"读回 ":"写入 ")+status;
+        if(o.contains("interface"))out+=QString(" IF%1").arg(o["interface"].toInt());
+        if(o.contains("alt"))out+=QString(" Alt %1").arg(o["alt"].toInt());
+        if(o.contains("entity"))out+=QString(" 单元 %1 · %2").arg(o["entity"].toInt())
+            .arg(o["channel"].toInt()?QString("声道 %1").arg(o["channel"].toInt()):"主通道");
+        if(o["mapping"]=="unconfirmed")out+=" (映射未确认)";
+        if(o.contains("raw")){
+            out+=" "+o["attribute"].toString()+" "+QString::number(o["raw"].toDouble(),'g',10);
+            if(o.contains("db"))out+=" / "+decimal(o["db"].toDouble())+" dB";
+        }
+        for(auto r:o["ranges"].toArray()){
+            auto v=r.toObject();
+            out+=QString("<br>范围 %1 – %2 · 步进 %3").arg(v["min"].toDouble()).arg(v["max"].toDouble()).arg(v["resolution"].toDouble());
+        }
+        out+="<br>";
+    }
+    return out;
+}
 static QString describe(const Report &r,const Stream &s){
     auto &f=s.fmt;
     QString out="<table width='100%' cellspacing='3'>";
@@ -138,7 +172,8 @@ static QString describe(const Report &r,const Stream &s){
     if(s.sliced)line("截短包 · 仅首尾",digits(s.sliced));
     pair("未见调度 / 数据",s.missing,s.noData);
     pair("异常 / 未确认区间",s.invalid,s.uncertain);
-    pair("启动 / 运行零长包",s.startZlp,s.runZlp);
+    line("零长包总数",digits(s.zlpCount()));
+    line("启动 / 运行 / 未确认",QString("%1 / %2 / %3").arg(s.startZlp).arg(s.runZlp).arg(s.unknownZlp));
     if(f.kind==Kind::Video){
         line("协商格式",f.encoding+" "+(f.width?QString("%1 × %2").arg(f.width).arg(f.height):"未获取"));
         if(f.frame100ns)line("协商帧率",decimal(1e7/f.frame100ns)+" FPS");
@@ -151,16 +186,49 @@ static QString describe(const Report &r,const Stream &s){
         line("仅含视频头",digits(s.headerOnly));
     }else if(f.kind==Kind::Audio){
         line("格式",f.pcm?QString("PCM %1ch · %2b / %3B").arg(f.channels).arg(f.bits).arg(f.slot):"未确认 PCM");
-        line("同步方式",QStringList{"无","异步","自适应","同步"}.value(f.sync)+(f.usage==2?" · 隐式反馈":""));
+        line("同步方式",f.sync<0?"未知":QStringList{"无","异步","自适应","同步"}.value(f.sync)+(f.usage==2?" · 隐式反馈":""));
         line("标称采样率",f.rate?digits(f.rate)+" Hz":"未知");
-        line("总线采样率",s.busTicks?decimal(s.nominalRate(),3)+" Hz":"—");
-        line("按分析仪时钟",s.rateTicks?decimal(s.rate(r.hz),3)+" Hz":"—");
-        line("PCM 采样帧",digits(s.samples));
+        line("相邻服务 · 总线",s.busTicks?decimal(s.nominalRate(),3)+" Hz":"—");
+        line("相邻服务 · 时钟",s.rateTicks?decimal(s.rate(r.hz),3)+" Hz":"—");
+        auto &a=s.audio;
+        line("结构采样帧 / 可还原",digits(s.samples)+" / "+digits(a.pcm.frames));
+        pair("校验失败 / 采集缺口",a.timing.checksumErrors,a.timing.captureGaps);
+        if(a.timing.captureGaps)line("缺口区间",digits(a.timing.captureBreaks));
+        if(a.timing.unanchoredServices)line("无 SOF 关联",QString("%1 次服务 · %2 帧，未计入速率")
+            .arg(digits(a.timing.unanchoredServices),digits(a.timing.unanchoredFrames)));
+        if(!a.error.isEmpty())line("格式",a.error);
+        if(a.timing.leading){
+            QString hint=digits(a.timing.leading)+" 个，已计入全程";
+            if(f.rate && !(u64(f.rate)*f.period()%f.quantum()))
+                hint+=QString(" · 标称 %1 帧").arg(a.timing.leading*f.rate*f.period()/f.quantum());
+            line("首个 PCM 前零长",hint);
+        }
+        for(auto p:{&a.timing.full,&a.timing.active}){
+            if(!p->cycles)continue;
+            auto rate=p->json(f,r.hz);
+            line(p==&a.timing.full?"全程总线":"有效段总线",decimal(rate["bus_hz"].toDouble(),3)+" Hz");
+            line("范围 / 周期",QString("#%1–%2 / %3").arg(p->first).arg(p->last).arg(p->cycles));
+            if(p->ticks)line("分析仪时钟",decimal(rate["measured_hz"].toDouble(),3)+" Hz");
+        }
+        if(a.timing.activation){
+            auto latency=[&](QString name,u64 t){if(t>=a.timing.activationTick)line(name,decimal(double(t-a.timing.activationTick)*1000/r.hz,3)+" ms");};
+            latency("启流 → 令牌",a.timing.firstTokenTick);latency("启流 → DATA",a.timing.firstDataTick);latency("启流 → PCM",a.timing.firstPcmTick);
+        }else line("启流边界","未知");
+        const auto state=a.controls.stateJson(f);
+        auto master=[&](QString key){
+            auto value=state.value(key);
+            if(!value.isDouble())return QString("未知");
+            if(key=="mute")return value.toInt()?QString("已静音"):QString("已解除");
+            return QString("%1 · %2 dB").arg(value.toInt()).arg(value.toDouble()/256.);
+        };
+        line("设备主通道静音",master("mute"));line("设备主通道音量",master("volume"));line("设备输入增益",master("gain"));
         pair("全零 / 未对齐",s.allZero,s.misaligned);
     }else if(f.kind==Kind::Feedback)line("最近反馈",decimal(s.feedbackHz,3)+" Hz");
     if(r.sofTicks)line("SOF 相对频偏",decimal(r.sofPpm())+" ppm");
     line("已省略事件",digits(s.omitted));
-    out+="</table><p style='color:#426285'><b>包长分布</b>　字节 / 次数</p>";
+    out+="</table>";
+    if(f.kind==Kind::Audio)out+=audioDetails(s);
+    out+="<p style='color:#426285'><b>包长分布</b>　字节 / 次数</p>";
     QVector<QPair<u64,int>> frequent;
     for(auto i=s.lengths.cbegin();i!=s.lengths.cend();++i)frequent.append({i.value(),i.key()});
     std::sort(frequent.rbegin(),frequent.rend());
@@ -179,6 +247,12 @@ StreamView::StreamView(QWidget *parent):QWidget(parent),model(new EventModel(thi
     auto pane=new QFrame;pane->setObjectName("detail");
     auto col=new QVBoxLayout(pane);body->addWidget(pane,1);
     headline->setObjectName("tag");col->addWidget(headline);
+    wave->hide();col->addWidget(wave,1);
+    wave->locate=[this](u64 n){if(locate)locate(n);};
+    stats->setOpenLinks(false);
+    connect(stats,&QTextBrowser::anchorClicked,this,[this](const QUrl &url){
+        if(complete && locate && url.scheme()=="packet")locate(url.path().toULongLong());
+    });
     series->setMinimumHeight(105);series->setMaximumHeight(180);series->setCursor(Qt::PointingHandCursor);
     col->addWidget(series,1);col->addWidget(table,3);
     table->setModel(model);table->setShowGrid(false);table->setAlternatingRowColors(true);
@@ -221,12 +295,6 @@ StreamView::StreamView(QWidget *parent):QWidget(parent),model(new EventModel(thi
         if(!file.open(QIODevice::WriteOnly) || file.write(data)!=data.size() || !file.commit())
             QMessageBox::warning(this,"导出失败",file.errorString());
     });
-    connect(profile,&QPushButton::clicked,this,[this]{
-        auto p=QFileDialog::getOpenFileName(this,"选择流配置并重新分析",{},"JSON (*.json)");
-        if(p.isEmpty())return;
-        try{if(replay)replay(readProfile(p));}
-        catch(const Failure &e){QMessageBox::warning(this,"等时配置",e.text);}
-    });
     display({},false);
 }
 const Stream *StreamView::stream()const{
@@ -234,7 +302,7 @@ const Stream *StreamView::stream()const{
     return report && i>=0 && i<report->streams.size()?&report->streams[i]:nullptr;
 }
 void StreamView::display(Snapshot data,bool finished){
-    report=std::move(data);complete=finished;
+    report=std::move(data);complete=finished;selectedData=0;
     exportBtn->setEnabled(complete && bool(report));profile->setEnabled(complete);
     int n=choose->currentIndex();
     QSignalBlocker block(choose);
@@ -273,7 +341,7 @@ void StreamView::updateRows(bool retain){
         auto feedback=s->fmt.kind==Kind::Feedback;
         series->hz=report->hz;
         if(video)metric->addItems({"视频帧率","帧间隔","帧大小"});
-        else if(s->fmt.kind==Kind::Audio)metric->addItems({"总线采样率","最大间隔偏差"});
+        else if(s->fmt.kind==Kind::Audio)metric->addItems({"总线采样率","最大间隔偏差","音频波形"});
         else metric->addItem(feedback?"时钟反馈":"服务周期");
         metric->setCurrentIndex(qBound(0,selected,metric->count()-1));
         int mode=metric->currentIndex();
@@ -300,7 +368,34 @@ void StreamView::updateRows(bool retain){
         headline->setText("等待已启用的等时端点");
         stats->setPlainText(continuity+"\n\n请从枚举前开始 RAW 采集，再启动视频或音频流。\n\n若只抓到传输中段，可在回放时用“指定端点”加载 JSON 配置。");
     }
+    bool audio=s && s->fmt.kind==Kind::Audio;
+    bool waveform=audio && metric->currentIndex()==2;
+    wave->setVisible(waveform);
+    if(waveform){
+        wave->showStream(report,choose->currentIndex(),complete);
+        if(selectedData){wave->highlight(selectedData);selectedData=0;}
+    }
+    else wave->showStream(report,-1,complete);
+    headline->setVisible(!waveform);series->setVisible(!waveform);table->setVisible(!waveform);
+    jump->setVisible(!waveform);warnings->setVisible(!waveform);count->setVisible(!waveform);
     focusEvent();
+}
+void StreamView::highlight(const Packet &packet){
+    if(!complete || !report || !packet.data() || packet.ep==0)return;
+    int ep=packet.ep+(packet.token==In?128:0);
+    for(int i=0;i<report->streams.size();++i){
+        const auto &s=report->streams.at(i);
+        if(packet.ep<1 || s.fmt.kind!=Kind::Audio || s.fmt.addr!=packet.addr || s.fmt.endpoint!=ep ||
+           packet.seq<s.first || packet.seq>s.last+6)continue;
+        if(metric->currentIndex()!=2){selectedData=packet.seq;return;}
+        selectedData=0;
+        if(choose->currentIndex()!=i){choose->setCurrentIndex(i);metric->setCurrentIndex(2);}
+        wave->highlight(packet.seq);return;
+    }
+    // An orphan DATA after a boundary has no endpoint. Invalidate the
+    // previous cursor without choosing a stream based on an unproven token.
+    selectedData=0;
+    if(metric->currentIndex()==2)wave->highlight(packet.seq);
 }
 void StreamView::status(QJsonObject &j)const{
     j["streams"]=isVisible();j["streamCount"]=choose->count();j["stream"]=choose->currentIndex()+1;
@@ -311,6 +406,18 @@ void StreamView::status(QJsonObject &j)const{
     if(auto s=stream()){
         j["streamKind"]=s->fmt.name();j["streamRate"]=s->rate(report->hz);
         j["videoFrames"]=double(s->frames);j["pcmFrames"]=double(s->samples);
+        if(s->fmt.kind==Kind::Audio){
+            j["streamBusRate"]=s->nominalRate();
+            auto audio=s->audio.summary(s->fmt,report->hz);
+            audio["tokens"]=double(s->tokens);audio["data_packets"]=double(s->packets);
+            audio["first_token"]=double(s->first);audio["all_zero"]=double(s->allZero);
+            audio["missing_slots"]=double(s->missing);audio["without_data"]=double(s->noData);
+            audio["invalid"]=double(s->invalid);audio["sliced"]=double(s->sliced);
+            j["audio"]=audio;
+            j["zlp"]=QJsonObject{{"total",double(s->zlpCount())},{"startup",double(s->startZlp)},
+                {"running",double(s->runZlp)},{"unknown",double(s->unknownZlp)}};
+            wave->status(j);
+        }
     }
 }
 }
