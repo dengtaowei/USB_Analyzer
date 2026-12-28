@@ -26,7 +26,7 @@ struct Update {
 };
 class Session {
 public:
-    using StreamFactory=std::function<std::unique_ptr<Stream>()>;
+    using StreamFactory=uba::StreamFactory;
     explicit Session(Job job,Sinks sinks={},StreamFactory open={});
     ~Session();
     std::atomic<bool> stop{false};

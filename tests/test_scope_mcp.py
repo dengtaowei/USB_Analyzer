@@ -34,7 +34,7 @@ class ScopeMcpTest(unittest.TestCase):
         return self.window.call("scope_step", dict(op=op, **kwargs))
 
     def test_only_one_enabled_window_can_be_selected_implicitly(self):
-        with patch("desktop.scope_mcp.glob.glob") as pipes:
+        with patch("sys.platform", "win32"), patch("desktop.scope_channel.glob.glob") as pipes:
             for names in ([], ["UsbScope-UI-10", "UsbScope-UI-20"]):
                 pipes.return_value = names
                 with self.assertRaises(ValueError):

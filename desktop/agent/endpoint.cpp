@@ -3,6 +3,7 @@
 #include <QLocalSocket>
 #include <QJsonDocument>
 #include <QTimer>
+#include <QStandardPaths>
 
 namespace review {
 Endpoint::Endpoint() {
@@ -11,7 +12,15 @@ Endpoint::Endpoint() {
     connect(&server,&QLocalServer::newConnection,this,&Endpoint::accept);
 }
 bool Endpoint::listen() {
-    return server.listen("UsbScope-UI-"+QString::number(QCoreApplication::applicationPid()));
+    QString name="UsbScope-UI-"+QString::number(QCoreApplication::applicationPid());
+#ifdef Q_OS_LINUX
+    const auto dir=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if(dir.isEmpty())return false;
+    name=dir+"/"+name;
+    // A previous process with this PID may have exited without closing its socket.
+    if(!server.isListening())QLocalServer::removeServer(name);
+#endif
+    return server.listen(name);
 }
 void Endpoint::close() {
     server.close();

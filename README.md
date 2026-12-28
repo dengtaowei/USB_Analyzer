@@ -1,8 +1,8 @@
 # USB Analyzer
 
-A USB 2.0 protocol analyzer for Zynq-7020 and USB3300. Capture high-speed traffic on the programmable logic, stream it to Windows over PS USB0, or replay a recording offline with Python.
+A USB 2.0 protocol analyzer for Zynq-7020 and USB3300. Capture high-speed traffic on the programmable logic, stream it to Windows or Linux over PS USB0, or replay a recording offline with Python.
 
-面向领航者 Zynq-7020 的通用 USB 2.0 协议分析仪。J4 上的 USB3300 被动监听被测链路，PS USB0 用独立的 Type-C 连接向电脑上传。项目包含 FPGA RTL、板端 Linux 采集程序、Windows 接收器和跨平台离线分析工具。
+面向领航者 Zynq-7020 的通用 USB 2.0 协议分析仪。J4 上的 USB3300 被动监听被测链路，PS USB0 用独立的 Type-C 连接向电脑上传。项目包含 FPGA RTL、板端 Linux 采集程序、Windows 和 Linux 接收器和跨平台离线分析工具。
 
 ![USB Scope 回放 Logitech C270 的两段实机抓包，演示过滤 GET_DESCRIPTOR 请求、解码控制字段和定位硬件触发点](docs/usb-scope-c270.gif)
 
@@ -18,7 +18,7 @@ flowchart LR
     R --> G[RAW 直通 / FILTER 汇总、压缩、截短与触发]
     G -->|AXI HP0| M[DDR 环形缓冲]
     M --> L[PS Linux]
-    L -->|PS USB0| W[Windows WinUSB]
+    L -->|PS USB0| W[Windows WinUSB / Linux libusb]
     W --> A[UBA1 或 UBA2 归档]
     A --> F[规则与插件]
     F --> E[PCAPNG / CSV / JSON]
@@ -44,7 +44,7 @@ python -m unittest discover -s tests -v
 
 **接线注意**　断电设好 P4 为 Slave，J4 转接板 JP1 保持断开。先让模块两口空置，确认已加载监听固件、PHY 处于非驱动模式，再接入被测总线。仅被测主机提供 VBUS。重启或更换位流前先安全移除外设并断开模块两口。
 
-已完成板端初始化时，在连接底板 USB_Slave 的 Windows 电脑执行以下命令。
+已完成板端初始化时，在连接底板 USB_Slave 的电脑执行以下命令。Linux 主机请先配置 [USB 权限](desktop/README.md#linux)，使用 Python 3 并安装 PyUSB。
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
@@ -71,7 +71,7 @@ python -m usbana replay build/idle.uba --rules examples/rules.json --out build/i
 
 用 [USB Scope 的等时分析页](desktop/README.md#等时分析) 可以从 RAW 归档追踪 UVC 视频和 UAC 录音、播放及反馈，查看帧率、服务间隔、采样帧数和异常证据，双击事件可跨页跳回原始包。自动识别需要抓到端点配置和启用过程。中途抓包可以显式指定端点。
 
-[USB Scope](desktop/README.md) 是独立的 Qt 5 / C++17 桌面程序。Windows 通过 WinUSB 实时接收，支持开始、停止、原始包与硬件汇总模式、显示过滤、时间定位、字段和十六进制查看，以及当前页筛选结果的 PCAPNG 导出。手动停止需要支持 STOP 的 PS 服务，旧版归档仍可直接回放。窗口右上角可开启本机可见的 AI 联调。
+[USB Scope](desktop/README.md) 是独立的 Qt 5 / C++17 桌面程序。Windows 使用 WinUSB，[Linux](desktop/README.md#linux) 使用 libusb。支持开始、停止、原始包与硬件汇总模式、显示过滤、时间定位、字段和十六进制查看，以及当前页筛选结果的 PCAPNG 导出。手动停止需要支持 STOP 的 PS 服务，旧版归档仍可直接回放。窗口右上角可开启本机可见的 AI 联调。
 
 ## Wireshark 实时查看
 
@@ -107,7 +107,7 @@ Wireshark 会自动打开并启动捕获，无需选择网卡或 USBPcap。要�
 | [在线过滤](usbana/live_filter.py) | 读取已校验的归档，输出进度与事件 | 物理端点和流量调度 |
 | [ps](ps/include/uba_tx.h) | C11 分块发送、缓冲生命周期、部分写与背压 | 端点、包或协议解码 |
 | [PS USB0](ps/usb0) | PS 初始化、FunctionFS、按请求发送已提交的 UBA1/UBA2 块 | PL 被测协议、类解析 |
-| [WinUSB](usbana/io/winusb.py) | Windows 发现、端点与 USB I/O | 归档及分析语义 |
+| [WinUSB](usbana/io/winusb.py) / [PyUSB](usbana/io/linux_usb.py) | Windows / Linux 发现、端点与 USB I/O | 归档及分析语义 |
 | [usbana/io](usbana/io) | UAN1 导入、UBA1/UBA2 分块与校验、PCAPNG 输出 | 设备类和过滤条件 |
 | [usbana/core](usbana/core/usb.py) | USB 包解析与 CRC、SOF、相邻 Token 上下文 | 文件、网卡、插件 |
 | [filters.py](usbana/filters.py) | 编译只读 JSON 条件并匹配通用字段 | 串口、传输、文件 |

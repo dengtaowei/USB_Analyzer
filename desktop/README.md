@@ -30,7 +30,7 @@
 
 用 **总线事件** 或 Ctrl+B 打开 [BUS1 时间表](../docs/bus-events.md)。选择 FS 或 HS 后，RAW 和 FILTER 都记录线态区间。FILTER 另有 Reset 候选、Suspend、Resume 触发预设，可编辑预触发及触发后时间。高速探测会留下接收盲区。AI 联调的 `bus on` 和 `bus off` 可切换该视图。
 
-Windows 64 位版本使用 Qt 5.14.2、C++17 和系统 WinUSB。解压整个文件夹后打开 `UsbScope.exe`，保留同目录的 DLL、qt.conf 和 platforms。桌面程序运行不需要 Python、Wireshark 或 Qt Creator。
+Linux 用户请参阅[构建与 USB 权限](#linux)。Windows 64 位版本使用 Qt 5.14.2、C++17 和系统 WinUSB。解压整个文件夹后打开 `UsbScope.exe`，保留同目录的 DLL、qt.conf 和 platforms。桌面程序运行不需要 Python、Wireshark 或 Qt Creator。
 
 ## 时序图与耗时
 
@@ -81,7 +81,7 @@ AI 联调新增 editor on/off、watchEvent、applyEvent、stats on/off。切换�
 
 ## 抓包
 
-1. 领航者底板 USB_Slave Type-C 接 Windows。J4 USB3300 监听时 JP1 保持断开。重启前让 J4 模块两口都空置。等到监听器进入非驱动模式后再连接被测总线。
+1. 领航者底板 USB_Slave Type-C 接采集电脑。J4 USB3300 监听时 JP1 保持断开。重启前让 J4 模块两口都空置。等到监听器进入非驱动模式后再连接被测总线。
 2. 确认右上角已连接。“监听”选择被测总线速率，FS 12 Mb/s 或 HS 480 Mb/s，默认 HS。切速前先停止录制。选 **RAW** 采集原包，或选 **FILTER** 再选预设。默认预设仅无损压缩 NAK 轮询。要保留 SOF 时序，请关闭 SOF 汇总。截短的长包只保留首尾各 14 字节载荷。详见[硬件策略](../docs/filter.md)。
 3. 单击“开始采集”或按 F5。要抓枚举，先开始再接被测设备。单击“停止”或按 F6 可提前结束，等待左下角显示“已保存”。停止会排空 DMA 和校验最后一个块，空闲时可能需要约一秒。RAW 时长上限 1 小时，FILTER 上限 12 小时，持续满负荷性能尚未验证。
 4. 默认自动保存到当前用户“文档”下的 `USB Scope`，可以用“保存位置”更改。每次生成一个新文件。仅收到完整结束块并校验成功后才将 `.partial` 改为 `.uba`。FS 需要 CAP2 bit6 和配套固件，详见[速率说明](../docs/speed.md)。桌面程序需要 CAP2 bit1 的 STOP 支持，FILTER 还需 bit4，事件扩展另需 bit5。请勿让多个程序同时占用 USB0。
@@ -151,11 +151,11 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 
 联调只调用窗口内部的控件和业务入口，不移动系统指针，不模拟系统键鼠，不抢前台，不使用剪贴板。每个联调动作自动保存前后两张应用窗口图、控件状态和检查结果。点“联调报告”查看本次记录，在浏览器中刷新可看到最新步骤。仅查询状态或观察窗口不会新增步骤。
 
-报告目录为 `%LOCALAPPDATA%\Navigator\UsbScope\reviews\<会话>\`。每一步有 `before.png`、`after.png` 和 `step.json`，会话入口为 `index.html`。这些文件保留在本机，可能包含包内容、文件路径和设备信息，分享前请检查，联调结束后可自行删除。开启期间，当前 Windows 用户下的其他本地程序也可以连接到管道。用完请退出联调。
+报告目录为 `%LOCALAPPDATA%\Navigator\UsbScope\reviews\<会话>\`。每一步有 `before.png`、`after.png` 和 `step.json`，会话入口为 `index.html`。这些文件保留在本机，可能包含包内容、文件路径和设备信息，分享前请检查，联调结束后可自行删除。开启期间，同一用户下的其他本地程序也可以连接到联调通道。用完请退出联调。
 
 ### 让 Agent 操作
 
-支持图片的 MCP 客户端可将 stdio 服务配置为 `python -u G:\FPGA\USB_Analyzer\desktop\scope_mcp.py`，将路径换成本机路径。发布目录也附带此脚本，只使用 Python 3.6+ 标准库。它自动选择唯一启用联调的窗口，多个窗口时在末尾加 `--pid 进程号`。程序包不会更改全局 MCP 配置。Qt 本身不依赖 Python 或模型服务。
+支持图片的 MCP 客户端可将 stdio 服务配置为 `python -u G:\FPGA\USB_Analyzer\desktop\scope_mcp.py`，将路径换成本机路径。发布目录包含 `scope_mcp.py` 和 `scope_channel.py`，请将两个文件放在同一目录。它们只使用 Python 3.6+ 标准库。它自动选择唯一启用联调的窗口，多个窗口时在末尾加 `--pid 进程号`。程序包不会更改全局 MCP 配置。Qt 本身不依赖 Python 或模型服务。
 
 1. 调用 `scope_observe`，先看窗口图、`controls`、`commands`、当前文件、`busy` 和 `agentOwned`。如果用户在操作或采集，先让出窗口。
 2. 根据观察选择一个 `scope_step`。例如打开归档后可发 `{"op":"filter","value":"token=SETUP data=80:06","expect":{"valid":true}}`。适配器用上一次观察到的状态生成前置条件，窗口在执行前复查。目标不可操作、窗口最小化、有弹窗或前置条件变化时拒绝动作。仅允许停止本轮联调发起的采集。
@@ -173,13 +173,57 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 & .\Invoke-UsbScope.ps1 reset
 ```
 
-命名管道 `UsbScope-UI-进程号` 每次连接传输一行 UTF-8 JSON，收到回复后再发下一条。协议版本为 2。只读请求有 `status`、`observe` 和兼容的 `snapshot`。动作请求可带 `guard` 和 `expect` 对象，分别逐字段校验操作前后的状态。带 `"frames":true` 时一并返回两张 Base64 PNG。动作失败时先检查 `error` 和 `review.failures`。
+Windows 命名管道和 Linux 本地套接字均使用 `UsbScope-UI-进程号`，每次连接传输一行 UTF-8 JSON，收到回复后再发下一条。协议版本为 2。只读请求有 `status`、`observe` 和兼容的 `snapshot`。动作请求可带 `guard` 和 `expect` 对象，分别逐字段校验操作前后的状态。带 `"frames":true` 时一并返回两张 Base64 PNG。动作失败时先检查 `error` 和 `review.failures`。
 
 可用操作包括 open（本地 .uba 绝对路径）、mode（raw 或 filter）、preset（poll、sof、idle、quiet、uvc、uac、enum、offset）、hardware、trigger、duration（秒）、start、stop、filter、reset、pid、addr、ep、sof（隐藏 SOF）、errors、follow、row（从 1 开始）、next 和 prev。参数 value 用字符串，布尔值为 on 或 off，筛选下拉框用星号恢复全部。
 
 等时调试操作包括 `streams on/off`、`stream N`、`metric N`、`warnings on/off`、`event N` 和 `locate`。编号从 1 开始。先读取 streamCount、streamKind、eventCount 和 eventSeq，再选择或定位。请用实际包号验证定位，分页会对齐归档块边界。
 
 ## 从源码构建
+
+### Linux
+
+在 Ubuntu 24.04 上，从仓库根目录执行以下命令。图形程序使用 Qt 5、C++17 和 libusb 1.0。
+
+```bash
+sudo apt install build-essential pkg-config qtbase5-dev qt5-qmake libusb-1.0-0-dev fonts-noto-cjk fonts-dejavu-core
+./desktop/build.sh
+./build/qt-linux/bin/UsbScope
+```
+
+可以用 `QMAKE` 指定 Qt 5 的 qmake 路径，用 `JOBS` 限制并行编译数。只想离线分析时可以省去 libusb 开发包，用单独的目录构建，避免覆盖实时采集版。
+
+```bash
+BUILD_DIR=build/qt-offline ./desktop/build.sh CONFIG+=usb_offline
+```
+
+**实板权限**　图形程序通过 sysfs 识别 `1d6b:0105` 和序列号 `NAV7020UBA01`，开始采集时再打开设备并独占上传接口。若当前用户没有读写权限，可在使用 systemd-logind 的桌面安装仓库里的 udev 规则。
+
+```bash
+sudo install -m 0644 desktop/70-usb-analyzer.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+重新插拔上传用的 Type-C 数据线，使用当前桌面用户运行程序。一次只连接一台匹配的分析仪。若提示接口占用，请关闭其他采集进程。首次实板验证可分别使用 RAW 和 FILTER 短时采集，测试 F6 提前停止、重新开始、归档回放和 PCAPNG 导出。HS / FS 选择的是 J4 被监听总线的速率。
+
+**可选 Python 工具**　仅 Python 的实时采集和快照上传需要 PyUSB，在 Ubuntu 上可安装 `python3-usb`。Qt 程序直接使用 libusb。可用以下命令让测试套件调用本次构建的 Qt 程序。
+
+```bash
+USB_SCOPE_EXE="$PWD/build/qt-linux/bin/UsbScope" python3 -m unittest discover -s tests
+```
+
+**C++ 测试**　从仓库根目录执行。USB 测试需要 libusb 开发包，使用临时 sysfs 目录和模拟 USB 调用，覆盖设备筛选、重复设备、打开前重新校验、FS/HS 端点、短读、短写、超时、断连和资源回收。会话测试独立验证归档、采集协议和分析流程。两者均可在未连接板卡时运行。
+
+```bash
+for suite in usb session; do
+    mkdir -p "build/qt-$suite-tests"
+    (cd "build/qt-$suite-tests" && qmake "../../desktop/tests/$suite.pro" && make -j4 && "./test_$suite") || break
+done
+```
+
+**AI 联调**　在窗口中启用后，使用同一用户运行 `python3 -u desktop/scope_mcp.py`。Linux 使用运行时目录下的 Unix 域套接字 `$XDG_RUNTIME_DIR/UsbScope-UI-<PID>`，报告默认保存在 `~/.local/share/Navigator/UsbScope/reviews/`。客户端自动发现时排除已失效的套接字，单次接收超时为 130 秒，覆盖最长 120 秒的查询和回放操作。Windows 仍使用命名管道，PowerShell 客户端仅适用于 Windows。
+
+### Windows
 
 在仓库根目录执行下列命令。脚本默认使用本机 D 盘的 Qt 5.14.2 与 MinGW 7.3 64 位工具链，其他位置通过 -QtBin、-MingwBin 指定。也可以在 Qt Creator 打开 `desktop/UsbScope.pro`。
 
@@ -196,12 +240,15 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\desktop\build.ps
 | `protocol`、`metadata`、`filter` | 归档解析、事件校验、包字段和显示过滤表达式 |
 | `services` | 为 GUI 和命令行装配传输后端和每次会话的分析器 |
 | `analysis`、`analysisworker` | 解析器事件分发、独立实时队列、快照和异常隔离 |
-| `transport`、`session` | WinUSB、后台采集、文件生命周期和分页 |
-| `scope`、`packetview.h`、`theme.qss` | 主窗口与业务连接、模型与绘制、样式资源 |
+| [transport.h](transport.h)、[transport/backend](transport/backend.h) | 有序读写接口、设备发现结果、单设备选择与延迟打开 |
+| [transport/usb](transport/usb/) | USB 设备定义、端点校验、各平台枚举与读写、仅离线构建 |
+| `session` | 后台采集、文件生命周期和分页 |
+| `scope`、`packetview.h` | 主窗口与业务连接、模型与绘制 |
+| [theme](theme/) | 基础样式、平台字体、图标及工具栏间距 |
 | `scopeagent` | 把控件和 USB 会话状态映射成可验证的联调动作 |
 | `iso/control`、`iso/engine` | EP0 配置、端点生存期、SOF、事务分组与采集边界 |
 | `iso/track`、`iso/report`、`iso/view` | 类协议统计、可复用报告、Qt 展示与原始包定位 |
 | `agent.cpp`、`agent/` | 通用调度、管道、动作标记、观察与比较、报告 |
-| `scope_mcp.py`、`Invoke-UsbScope.ps1` | 客户端适配与传输，不解析 USB 数据 |
+| `scope_mcp.py`、`scope_channel.py`、`Invoke-UsbScope.ps1` | MCP 操作、本地通道与 Windows PowerShell 客户端 |
 
 新增界面操作时，先在 `ScopeControls` 和 `Scope::bindAgent` 中暴露所需控件或回调，在 `ScopeAgent` 注册目标和命令。返回的 `review::Plan` 指定动作、预期状态以及异步完成条件 `settled`。复用用户手动操作的控件或业务入口，避免在客户端新增另一套业务逻辑。客户端通过观察结果中的 `commands` 发现新命令。涉及异步任务的改动，需同时验证成功、前置状态变化和失败后重新观察三条路径。

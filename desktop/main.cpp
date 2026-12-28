@@ -50,7 +50,7 @@ static int inspect(QCoreApplication &app) {
         Filter filter;filter.hideSof=!cli.isSet("all-sof");filter.hideNak=cli.isSet("hide-nak");filter.parse(cli.value("filter"));
         auto services=desktopServices();
         auto run=services.createAnalysis(preset);
-        Session session(job,std::move(run.sinks),services.backend.open);
+        Session session(job,std::move(run.sinks),services.backend.opener());
         Update update;
         QElapsedTimer clock;clock.start();
         int batches=0;

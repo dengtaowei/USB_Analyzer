@@ -1,6 +1,7 @@
 """Only explicit, trusted application arguments can select Python code.
 No module name comes from a capture, the device, or a JSON filter rule.
 """
+import sys
 from importlib import import_module
 from typing import NamedTuple
 
@@ -26,7 +27,9 @@ def resolve(spec):
 
 def backend(spec):
     """A zero-argument context manager factory for an ordered duplex link."""
-    return resolve("usbana.io.winusb:connect" if spec == "usb0" else spec)
+    if spec == "usb0":
+        spec = "usbana.io.linux_usb:connect" if sys.platform.startswith("linux") else "usbana.io.winusb:connect"
+    return resolve(spec)
 
 
 def factories(names):

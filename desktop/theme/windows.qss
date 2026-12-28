@@ -1,0 +1,5 @@
+QWidget {font-family:"Microsoft YaHei UI";}
+#brand {font-family:"Segoe UI";}
+QLineEdit#expr {font-family:"Consolas","Microsoft YaHei UI";}
+QLabel#number,QLabel#danger {font-family:"Consolas";}
+QLabel#tag {font-family:"Segoe UI";}

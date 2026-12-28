@@ -1,1 +1,12 @@
-<RCC><qresource prefix="/ui"><file>event_labels.json</file><file>theme.qss</file><file alias="presets.json">../usbana/presets.json</file><file alias="events.json">../usbana/events.json</file></qresource></RCC>
+<RCC>
+  <qresource prefix="/ui">
+    <file>event_labels.json</file>
+    <file>theme/base.qss</file>
+    <file>theme/windows.qss</file>
+    <file>theme/linux.qss</file>
+    <file>theme/icons/down.xpm</file>
+    <file>theme/icons/up.xpm</file>
+    <file alias="presets.json">../usbana/presets.json</file>
+    <file alias="events.json">../usbana/events.json</file>
+  </qresource>
+</RCC>

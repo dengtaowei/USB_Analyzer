@@ -1,4 +1,5 @@
 #pragma once
+#include "failure.h"
 #include <QByteArray>
 #include <QVector>
 #include <QString>
@@ -9,9 +10,6 @@
 namespace uba {
 using u64 = quint64;
 using u32 = quint32;
-struct Failure { QString text; };
-inline void require(bool ok, const char *msg) { if (!ok) throw Failure{QString::fromUtf8(msg)}; }
-inline void require(bool ok, const QString &msg) { if (!ok) throw Failure{msg}; }
 enum Pid { Ext, Out, Ack, Data0, Ping, Sof, Nyet, Data2, Split, In, Nak,
            Data1, Pre, Setup, Stall, Mdata, Lpm, Invalid, OtherExt, PidCount };
 enum Check { Good, BadPid, BadLength, BadCrc5, BadCrc16 };

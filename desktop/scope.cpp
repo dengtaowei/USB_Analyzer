@@ -1,4 +1,5 @@
 #include "scope.h"
+#include "theme/theme.h"
 #include "busview.h"
 #include "hardware.h"
 #include "watcheditor.h"
@@ -166,6 +167,7 @@ void Scope::layoutUi(){
     head->addSpacing(8);head->addWidget(report);head->addWidget(agentToggle);
     auto body=new QVBoxLayout;body->setContentsMargins(12,11,12,8);body->setSpacing(9);column->addLayout(body,1);
     auto tools=bar(body,"toolbar",12,9);
+    tools->setSpacing(Theme::toolbarSpacing());
     mode->addItems({"RAW  原始包","FILTER  硬件过滤"});
     mode->setToolTip("RAW 全量采集。FILTER 可汇总空闲、压缩轮询，并按顺序执行最多四条保留、截短或触发规则。");
     duration->setRange(1,CapturePolicy().maxMs()/1000);duration->setValue(60);duration->setSuffix(" 秒");duration->setMinimumWidth(90);
@@ -532,10 +534,16 @@ void Scope::bind(){
 }
 void Scope::refreshDevice(){
     if(busy) return;
-    int n=services.backend.count();
-    device->setText(n==1?QString("●  %1   已连接").arg(services.backend.label):n?"●  多台设备":"○  未连接  ·  可离线分析");
-    device->setStyleSheet(n==1?"color:#65ead3":"color:#ffcf91");
-    go->setEnabled(n==1 && !editing());
+    using Status=TransportBackend::Status;
+    const auto status=services.backend.status();
+    switch(status){
+    case Status::Ready: device->setText(QString("●  %1   已连接").arg(services.backend.label));break;
+    case Status::Multiple: device->setText("●  多台设备");break;
+    case Status::Missing: device->setText("○  未连接  ·  可离线分析");break;
+    case Status::Offline: device->setText("○  仅离线分析");break;
+    }
+    device->setStyleSheet(status==Status::Ready?"color:#65ead3":"color:#ffcf91");
+    go->setEnabled(status==Status::Ready && !editing());
 }
 void Scope::setState(){
     transaction->setEnabled(!busy && success);
@@ -587,7 +595,7 @@ void Scope::launch(const Job &job,const QVector<iso::Format> &preset){
     auto run=services.createAnalysis(preset);
     traffic=std::move(run.traffic);
     streamAnalyzer=std::move(run.streams);
-    elapsed.start();session=std::make_shared<Session>(job,std::move(run.sinks),services.backend.open);
+    elapsed.start();session=std::make_shared<Session>(job,std::move(run.sinks),services.backend.opener());
 }
 void Scope::tick(){
     if(!busy)return;
@@ -788,7 +796,7 @@ void Scope::showDetails(){
         field("wLength",QString::number(qFromLittleEndian<quint16>(b+7)));
     }
     details->setHtml(html+"</table>");
-    QString bytes="<pre style='font-family:Consolas;font-size:13px;color:#d7e5fa;'>";
+    QString bytes=QString("<pre style='font-family:%1;font-size:13px;color:#d7e5fa;'>").arg(Theme::fixedFamily());
     for(int off=0;off<n;off+=8){
         bytes+="<span style='color:#88a1c6'>"+hex(off,4)+"</span>  ";
         QString ascii;
@@ -833,9 +841,7 @@ void Scope::help(){
 }
 } // namespace
 int showScope(QApplication &app){
-    app.setStyle("Fusion");
-    QFile style(":/ui/theme.qss");
-    if(style.open(QIODevice::ReadOnly)) app.setStyleSheet(QString::fromUtf8(style.readAll()));
+    Theme::apply(app);
     Scope scope(desktopServices());
     auto args=app.arguments();
     bool agent=args.removeAll("--agent")>0;

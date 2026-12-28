@@ -7,6 +7,6 @@ INCLUDEPATH += ..
 SOURCES += traffic_test.cpp ../controlpipe.cpp ../traffic.cpp ../bot.cpp
 SOURCES += ../descriptors.cpp ../trafficreport.cpp
 SOURCES += ../protocolquery.cpp ../protocolbrowse.cpp
-SOURCES += session_test.cpp ../session.cpp ../analysis.cpp ../protocol.cpp ../captureclient.cpp ../hardware.cpp ../metadata.cpp ../analysisworker.cpp ../filter.cpp
+SOURCES += ../theme/theme.cpp session_test.cpp ../session.cpp ../analysis.cpp ../protocol.cpp ../captureclient.cpp ../hardware.cpp ../metadata.cpp ../analysisworker.cpp ../filter.cpp
 msvc:QMAKE_CXXFLAGS += /utf-8
 RESOURCES += ../views.qrc

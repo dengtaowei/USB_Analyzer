@@ -1,5 +1,6 @@
 #pragma once
 #include "hardware.h"
+#include "protocol.h"
 #include "transport.h"
 
 namespace uba {

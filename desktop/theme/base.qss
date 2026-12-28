@@ -1,7 +1,7 @@
-QWidget {color:#213752; font: 13px "Microsoft YaHei UI";}
+QWidget {color:#213752; font-size:13px;}
 QMainWindow, QWidget#root {background:#edf2f7;}
 QFrame#head {background:#11233b;}
-#brand {font: bold 21px "Segoe UI";color:white;}
+#brand {font-weight:bold;font-size:21px;color:white;}
 #sub {color:#acc0d6;}
 #connected {color:#65ead3;font-weight:bold;}
 #unplugged {color:#ffbf7b;}
@@ -15,6 +15,7 @@ QPushButton,QToolButton,QComboBox,QSpinBox,QLineEdit {background:white;border:1p
 QPushButton:hover,QComboBox:hover {background:#eff6ff;border:1px solid #82a7e1;}
 QPushButton:pressed,QPushButton:checked {background:#deeafa;}
 QPushButton:disabled,QComboBox:disabled,QSpinBox:disabled {color:#96a6bb;background:#f2f5f8;border-color:#e0e7ee;}
+QPushButton#go:disabled,QPushButton#stop:disabled {font-weight:normal;}
 QPushButton#go:enabled {background:#067e72;color:white;font-weight:bold;border-color:#067e72;}
 QPushButton#go:hover:enabled {background:#006c61;}
 QPushButton#stop:enabled {background:#fff1f1;color:#be3041;border-color:#eaa8ad;font-weight:bold;}
@@ -26,14 +27,14 @@ QComboBox {padding-right:12px;}
 QComboBox QAbstractItemView {background:white;selection-background-color:#d3edff;selection-color:#183753;}
 QLineEdit:focus {border:1px solid #107bce;}
 QLineEdit[invalid="true"] {border:1px solid #d24b56;background:#fff0f2;}
-QLineEdit#expr {font: 14px "Consolas","Microsoft YaHei UI";background:#f7faff;}
+QLineEdit#expr {font-size:14px;background:#f7faff;}
 QCheckBox {spacing:5px;}
 QCheckBox::indicator {width:15px;height:15px;}
 QLabel#hint {color:#657993;font-size:12px;}
 QLabel#title {color:#183853;font-weight:bold;font-size:14px;}
-QLabel#number,QLabel#danger {color:#193958;font:bold 20px "Consolas";}
+QLabel#number,QLabel#danger {color:#193958;font-weight:bold;font-size:20px;}
 QLabel#danger {color:#b83d47;}
-QLabel#tag {font:bold 12px "Segoe UI";color:#1e6593;}
+QLabel#tag {font-weight:bold;font-size:12px;color:#1e6593;}
 QLabel#warn {color:#b4374a;}
 QTableView {outline:none;border:1px solid #d9e2ec;background:white;alternate-background-color:#f6f9fc;selection-background-color:#d3edff;selection-color:#143957;gridline-color:transparent;}
 QTableView::item {padding:0 5px;border:0;}

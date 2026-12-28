@@ -1,4 +1,5 @@
 #include "services.h"
+#include "transport/usb/devices.h"
 
 namespace uba {
 RunAnalysis Services::createAnalysis(const QVector<iso::Format> &preset) const{
@@ -12,6 +13,6 @@ RunAnalysis Services::createAnalysis(const QVector<iso::Format> &preset) const{
 }
 Services desktopServices(){
     // Compose transports and additional per-run decoders here for GUI and CLI.
-    return {{"NAV7020",deviceCount,connectUsb},{}};
+    return {usb::backend(usb::nav7020),{}};
 }
 }

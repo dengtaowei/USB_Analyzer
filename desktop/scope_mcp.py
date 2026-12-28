@@ -6,41 +6,19 @@ supplied by a client or by the process being inspected.
 """
 import argparse
 import base64
-import glob
 import json
 import sys
 
-
-def exchange(pid, request):
-    wire = (json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8")
-    if len(wire) > 8192:
-        raise ValueError("Request too large")
-    with open(r"\\.\pipe\UsbScope-UI-%d" % pid, "r+b", buffering=0) as pipe:
-        if pipe.write(wire) != len(wire):
-            raise OSError("Short command write")
-        data = bytearray()
-        while not data.endswith(b"\n"):
-            chunk = pipe.read(65536)
-            if not chunk:
-                raise OSError("Disconnected. Check the AI toggle and observe again.")
-            data.extend(chunk)
-            if len(data) > 48 * 1024 * 1024:
-                raise ValueError("Window response too large")
-        return json.loads(data)
+if __package__:
+    from .scope_channel import discover, exchange
+else:
+    from scope_channel import discover, exchange
 
 
 def image_item(raw):
     if not base64.b64decode(raw, validate=True).startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Invalid window screenshot")
     return {"type": "image", "mimeType": "image/png", "data": raw}
-
-
-def discover():
-    pipes = glob.glob(r'\\.\pipe\UsbScope-UI-*')
-    ids = {int(p.rsplit("-", 1)[-1]) for p in pipes if p.rsplit("-", 1)[-1].isdigit()}
-    if len(ids) != 1:
-        raise ValueError("Enable AI in one USB Scope window, or select it with --pid.")
-    return ids.pop()
 
 
 def text_item(value):

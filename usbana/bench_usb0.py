@@ -6,7 +6,8 @@ from pathlib import Path
 import statistics
 import time
 
-from .io import upload, winusb
+from .extensions import backend
+from .io import upload
 
 
 def check(link, reference, pause=0.0):
@@ -32,7 +33,8 @@ def main():
     if args.runs < 1:
         parser.error("positive run count required")
     raw = args.reference.read_bytes()
-    with winusb.connect() as link:
+    connect = backend("usb0")
+    with connect() as link:
         times = [check(link, raw) for _ in range(args.runs)]
         stall = check(link, raw, pause=0.25)
         result = dict(bytes_per_run=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
@@ -42,7 +44,7 @@ def main():
                       worst_ms=round(max(times)*1000, 3),
                       replay_MBps=round(len(raw)*len(times)/sum(times)/1e6, 2),
                       paused_ms=250, paused_total_ms=round(stall*1000, 3))
-    with winusb.connect() as reopened:
+    with connect() as reopened:
         check(reopened, raw)
     result.update(reopened=True, identical_runs=len(times)+2)
     print(json.dumps(result, sort_keys=True, indent=2))

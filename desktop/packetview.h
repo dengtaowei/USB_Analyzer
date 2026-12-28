@@ -2,6 +2,7 @@
 #include <QtWidgets>
 #include <cmath>
 #include "filter.h"
+#include "theme/theme.h"
 
 namespace scopeui {
 using namespace uba;
@@ -43,7 +44,7 @@ public:
             if(k==8) return QColor("#228165");
             if(k==0 || k==2) return QColor("#65758b");
         }
-        if(role==Qt::FontRole && (k<3 || k==6)) return QFont("Consolas",10);
+        if(role==Qt::FontRole && (k<3 || k==6)) return Theme::fixedFont(10);
         if(role!=Qt::DisplayRole && role!=Qt::ToolTipRole) return {};
         switch(k){
         case 0:return QString::number(p.seq);
@@ -112,7 +113,7 @@ public:
         auto rect=opt.rect.adjusted(6,4,-6,-4);
         auto bg=c;bg.setAlpha(26);p->setBrush(bg);p->setPen(Qt::NoPen);
         p->drawRoundedRect(rect,5,5);
-        p->setFont(QFont("Consolas",10,QFont::Bold));p->setPen(c);
+        p->setFont(Theme::fixedFont(10,QFont::Bold));p->setPen(c);
         p->drawText(rect,Qt::AlignCenter,pidName(pkt.pid));
         p->restore();
     }
@@ -152,7 +153,7 @@ protected:
             int n=int((base-5)*std::log1p(bins[i])/std::log1p(peak));
             if(n) p.fillRect(x,base-n,qMax(1,width()/int(bins.size())-1),n,QColor("#23a6a0"));
         }
-        p.setPen(QColor("#597089"));p.setFont(QFont("Consolas",9));
+        p.setPen(QColor("#597089"));p.setFont(Theme::fixedFont(9));
         if(!table->rowCount()){p.drawText(rect(),Qt::AlignCenter,"等待数据");return;}
         p.drawText(2,height()-3,QString::number(left*1000./table->hz,'f',2)+" ms");
         p.drawText(rect().adjusted(0,0,-2,0),Qt::AlignRight|Qt::AlignBottom,

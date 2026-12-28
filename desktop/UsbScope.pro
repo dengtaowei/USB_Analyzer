@@ -8,14 +8,29 @@ SOURCES += hardware.cpp captureclient.cpp analysis.cpp
 DESTDIR = $$OUT_PWD/bin
 OBJECTS_DIR = $$OUT_PWD/obj
 HEADERS += protocol.h transport.h session.h filter.h scope.h agent.h
-SOURCES += protocol.cpp transport.cpp session.cpp filter.cpp scope.cpp agent.cpp main.cpp
+SOURCES += protocol.cpp session.cpp filter.cpp scope.cpp agent.cpp main.cpp
 HEADERS += scopeagent.h packetview.h agent/endpoint.h agent/marker.h agent/observation.h agent/journal.h
 SOURCES += scopeagent.cpp agent/endpoint.cpp agent/observation.cpp agent/journal.cpp
 RESOURCES += views.qrc
 HEADERS += iso/iso.h iso/control.h iso/track.h
 HEADERS += iso/view.h
 SOURCES += iso/engine.cpp iso/control.cpp iso/track.cpp iso/report.cpp iso/view.cpp
-win32:LIBS += -lwinusb -lcfgmgr32
+HEADERS += theme/theme.h failure.h transport/backend.h transport/usb/usb.h transport/usb/devices.h
+SOURCES += theme/theme.cpp transport/backend.cpp
+usb_offline {
+    SOURCES += transport/usb/offline.cpp
+} else:win32 {
+    HEADERS += transport/usb/windows_usb.h
+    SOURCES += transport/usb/windows_discovery.cpp transport/usb/winusb.cpp
+    LIBS += -lwinusb -lcfgmgr32
+} else:linux:!android {
+    CONFIG += link_pkgconfig
+    PKGCONFIG += libusb-1.0
+    HEADERS += transport/usb/linux_usb.h
+    SOURCES += transport/usb/linux_discovery.cpp transport/usb/libusb.cpp
+} else {
+    SOURCES += transport/usb/offline.cpp
+}
 msvc:QMAKE_CXXFLAGS += /utf-8
 HEADERS += busview.h watcheditor.h
 SOURCES += busview.cpp watcheditor.cpp

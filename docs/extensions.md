@@ -41,6 +41,8 @@ flowchart LR
 
 [contract.json](../protocol/contract.json) 定义事件 ID、中英文名称、动作适用的事件集合、能力位、策略字数和元数据列数。改动后执行 `python protocol/generate.py` 并提交生成文件。用 `python protocol/generate.py --check` 校验 PL、PS、Python、Qt 和两份界面资源。事件 ID 固定，调整 JSON 顺序不会改变线上的编号。生成器只同步常量，各层独立检查输入、处理时序和实现具体动作。
 
+[devices.json](../protocol/devices.json) 定义上传设备的 VID、PID、序列号和读写超时。执行同一个生成器会更新 Qt 的 `transport/usb/devices.h`、Python 的 `io/usb_devices.py` 和 Linux 权限规则。板端 [usb0-init](../ps/usb0/usb0-init) 保持独立，修改设备标识时需同步更新该脚本。[平台测试](../tests/test_platforms.py) 会检查板端标识与主机定义是否一致。生成规则有变化时请重新[安装 udev 规则](../desktop/README.md#linux)。
+
 ## PL
 
 | 改动目标 | 接入点 | 必须满足的条件 |
@@ -76,7 +78,7 @@ flowchart LR
 
 - 界面和命令行使用 [CapturePolicy](../desktop/hardware.h) 解析策略、获取时长上限和提示。寄存器布局只由策略编码器解释。编码器、RAW 预演和在线校验共用类型化的 DATA 规则与轮询策略。显示过滤只改变可见行。
 - [Decoder](../desktop/protocol.cpp) 每个汇总记录只解码一次。轮询行随边界一起传递，保留缺失前缀产生的 GAP。[dispatchBatch](../desktop/analysis.cpp) 负责按包序分发，供分析器和预演复用。会话翻页只有显式请求边界时才收集这些事件。
-- 界面与命令行共用 [desktopServices](../desktop/services.cpp)。换上传后端时实现 [Stream](../desktop/transport.h) 的整次发送和定长读取，在 `TransportBackend` 中提供名称、发现和打开函数。[CaptureClient](../desktop/captureclient.cpp) 管理能力协商、开始、停止和心跳。[metadata](../desktop/metadata.cpp) 分别检查归档格式和本次请求，离线回放只检查格式。
+- 界面与命令行共用 [desktopServices](../desktop/services.cpp)。换上传后端时实现 [Stream](../desktop/transport.h) 的整次发送和定长读取，在 [TransportBackend](../desktop/transport/backend.h) 中提供名称和发现函数。每个 `DeviceInfo` 包含后端内的标识以及延迟打开该设备的函数。界面轮询仅枚举，工作线程启动时重新枚举并要求唯一目标。无发现函数表示仅离线构建。新增通信方式可在 `desktopServices()` 中装配，采集协议与分析器无需感知平台。[CaptureClient](../desktop/captureclient.cpp) 管理能力协商、开始、停止和心跳。[metadata](../desktop/metadata.cpp) 分别检查归档格式和本次请求，离线回放只检查格式。
 - 新协议实现 [PacketSink](../desktop/analysis.h)，将创建实例的函数加入 `Services::analyzers`。每次会话重新创建实例。新面板自行订阅不可变快照。整块校验和写入成功后，按记录顺序调用 `accept`、`boundary` 和 `metadata`。最后一个回调包含记录序号、记录 tick 和原始内容。WATCH 和 NOTE 的实际事件时刻及目标包号在内容里，包号为 0 时没有可定位的包。标记不打断事务，翻页不重放回调。
 - [AnalysisWorker](../desktop/analysisworker.cpp) 为每个实时分析器建立单独的线程，最多等候 32 个块，块内容由 Qt 共享。约每 500 ms 请求一份快照。积压超限或异常时，该分析器清除未完成的快照并给出告警，其他分析器和原始归档继续运行。命令行输出 `analysis_peak_blocks` 和异常告警。结束时等待在途回调返回，解析器应避免无限等待。离线回放同步执行。
 - 高速 60 MHz 记录中，Token 起始至响应起始的范围为 8–64 拍，DATA 后的握手按估计包尾计算 4–64 拍。PC 保留较宽的上下文推断，超出此范围的关联会标注 `inferred`。Qt 支持该显示过滤词，Python 规则可用 `{"where":{"inferred":true}}` 作为条件。该标志只说明关联依据，不能据此推断 FPGA 触发。
@@ -96,7 +98,7 @@ python -m usbana replay build/ext401.uba --plugin bot --plugin examples.setup_de
 2. 返回字符串、JSON 对象或 `None`。在线结果见 `hits.jsonl`，回放结果见 `events.jsonl` 和 `timeline.csv`。可实现 `summary()` 返回整次会话的统计，见 `summary.json` 的 `plugin_summaries`。
 3. 解析异常会停用该插件，并写入 `plugin_errors`。插件与规则不会修改归档。在线分析运行在单独子进程，各插件仍共用该进程。只应加载可信代码，没有插件沙箱或单插件超时。插件来源只由命令行指定。
 
-`--backend usb0` 默认使用 WinUSB。`--backend 包名.模块名:connect` 调用无参数上下文管理器工厂，返回有序双向连接。`read(n)` 可短读，空字节表示中断。`write(data)` 必须一次交付整个请求，返回 `None` 或完整字节数。连接自己负责读写超时和关闭。UDP 需要先实现有序、可靠的分片重组层。外部模块与模拟短读的完整接入见[自动化测试](../tests/test_extensions.py)。
+`--backend usb0` 在 Windows 使用 WinUSB，在 [Linux](../desktop/README.md#linux) 使用 PyUSB。两者共用 [USB 设备及端点策略](../usbana/io/usb_policy.py)。Linux 会逐个读取候选设备的序列号，其他候选设备无法读取时仍可选择唯一匹配的设备。`--backend 包名.模块名:connect` 调用无参数上下文管理器工厂，返回有序双向连接。`read(n)` 可短读，空字节表示中断。`write(data)` 必须一次交付整个请求，返回 `None` 或完整字节数。连接自己负责读写超时和关闭。UDP 需要先实现有序、可靠的分片重组层。外部模块与模拟短读的完整接入见[自动化测试](../tests/test_extensions.py)。
 
 ## 回归入口
 

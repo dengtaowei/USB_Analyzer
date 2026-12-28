@@ -3,10 +3,11 @@ import ctypes as c
 import os
 from contextlib import contextmanager
 from uuid import UUID
+from .usb_policy import bulk_endpoints
+from .usb_devices import NAV7020
 
 GUID = "4eb65f27-7d29-4556-a719-959fb0c81ef6"
 USB_DEVICE = "a5dcbf10-6530-11d2-901f-00c04fb951ed"
-INSTANCE = "usb#vid_1d6b&pid_0105#nav7020uba01#"
 P, U, B, W = c.c_void_p, c.c_uint32, c.c_ubyte, c.c_wchar_p
 
 
@@ -21,7 +22,8 @@ def _check(ok):
         raise c.WinError(c.get_last_error())
 
 
-def _paths(guid):
+def _paths(guid, spec=NAV7020):
+    instance = "usb#vid_%04x&pid_%04x#%s#" % (spec.vid, spec.pid, spec.serial.lower())
     cfg = c.WinDLL("cfgmgr32", use_last_error=True)
     g = c.create_string_buffer(UUID(guid).bytes_le)
     n = U()
@@ -34,7 +36,7 @@ def _paths(guid):
     status = enum(g, None, buf, n, 0)
     if status:
         raise OSError("CM list failed %x" % status)
-    return [p for p in buf[:].split("\0") if INSTANCE in p.lower()]
+    return [p for p in buf[:].split("\0") if instance in p.lower()]
 
 
 class _Pipe(c.Structure):
@@ -42,24 +44,21 @@ class _Pipe(c.Structure):
 
 
 class Link:
-    def __init__(self, api, handle):
+    def __init__(self, api, handle, timeout_ms=NAV7020.timeout_ms):
         query = _fn(api, "WinUsb_QueryPipe", c.c_int, P, B, B, P)
         policy = _fn(api, "WinUsb_SetPipePolicy", c.c_int, P, B, U, U, P)
         self._read = _fn(api, "WinUsb_ReadPipe", c.c_int, P, B, P, U, P, P)
         self._write = _fn(api, "WinUsb_WritePipe", c.c_int, P, B, P, U, P, P)
         self._h = handle
-        self.pipes = {}
+        endpoints = []
         for idx in range(2):
             pipe = _Pipe()
             _check(query(handle, 0, idx, c.byref(pipe)))
-            if pipe.type != 2 or pipe.maxpacket not in (64, 512):
-                raise ValueError("expected FS/HS bulk endpoint")
-            timeout = U(5000)
-            _check(policy(handle, pipe.address, 3, 4, c.byref(timeout)))
-            self.pipes[pipe.address & 0x80] = pipe.address
-            self.maxpacket = pipe.maxpacket
-        if len(self.pipes) != 2:
-            raise ValueError("need one IN and one OUT")
+            endpoints.append((pipe.address, pipe.type == 2, pipe.maxpacket))
+        self.pipes, self.maxpacket = bulk_endpoints(endpoints)
+        for address in self.pipes.values():
+            timeout = U(timeout_ms)
+            _check(policy(handle, address, 3, 4, c.byref(timeout)))
 
     def read(self, size):
         buf, n = c.create_string_buffer(size), U()
@@ -74,25 +73,23 @@ class Link:
 
 
 @contextmanager
-def connect():
+def connect(spec=NAV7020):
     if os.name != "nt":
         raise OSError("PS USB0 WinUSB backend requires Windows")
-    paths = _paths(GUID) or _paths(USB_DEVICE)
-    if len(paths) != 1:
-        raise OSError("expected one Navigator PS USB0 (NAV7020UBA01), found %d" % len(paths))
+    path = spec.unique(_paths(GUID, spec) or _paths(USB_DEVICE, spec))
     kernel = c.WinDLL("kernel32", use_last_error=True)
     api = c.WinDLL("winusb", use_last_error=True)
     create = _fn(kernel, "CreateFileW", P, W, U, U, P, U, U, P)
     close = _fn(kernel, "CloseHandle", U, P)
     init = _fn(api, "WinUsb_Initialize", c.c_int, P, P)
     free = _fn(api, "WinUsb_Free", c.c_int, P)
-    file = create(paths[0], 0xc0000000, 3, None, 3, 0x40000000, None)
+    file = create(path, 0xc0000000, 3, None, 3, 0x40000000, None)
     _check(file != P(-1).value)
     handle = P()
     try:
         _check(init(file, c.byref(handle)))
         try:
-            yield Link(api, handle)
+            yield Link(api, handle, spec.timeout_ms)
         finally:
             free(handle)
     finally:
