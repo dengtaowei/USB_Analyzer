@@ -1,4 +1,5 @@
 #pragma once
+#include "control/setup.h"
 #include "protocol.h"
 #include <QMap>
 #include <optional>
@@ -6,10 +7,10 @@
 namespace uba {
 // A decoded SETUP is observable even if its status never succeeds. Only
 // Completed requests may change device state, including the ISO configuration.
-struct Request {
+struct Request : control::Fields {
     enum class Outcome { Pending, Completed, Stalled, Interrupted, Gap, Incomplete };
     Outcome outcome=Outcome::Pending;
-    int type=0,request=0,value=0,index=0,size=0,next=Data1;
+    int next=Data1;
     u64 first=0,seq=0,tick=0,last=0,tokenTick=0,lastTick=0,naks=0;
     bool setupAck=false,hasData=false;
     QByteArray body;

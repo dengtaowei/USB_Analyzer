@@ -1,16 +1,17 @@
 #include "retentioneditor.h"
-#include "hardware.h"
+
 
 using namespace uba;
+namespace scopeui {
 namespace {
-const QStringList ruleActions={"","keep","slice","trigger"};
+
 const QStringList directions={"both","in","out","setup"};
 QString join(const QJsonArray &a){
     QStringList parts;
     for(auto x:a)parts<<x.toVariant().toString();
     return parts.join(",");
 }
-QComboBox *combo(QTableWidget *t,int i,int c){
+QComboBox *combo(const QTableWidget *t,int i,int c){
     return static_cast<QComboBox*>(t->cellWidget(i,c));
 }
 }
@@ -31,9 +32,17 @@ RetentionEditor::RetentionEditor(){
     connect(address,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{refresh();});
     period->addItem("无损压缩",0);
     for(auto ms:{10,100,1000})period->addItem(QString("汇总 %1 ms").arg(ms),ms);
-    row->addWidget(period);row->addStretch();row->addWidget(apply);
+    row->addWidget(period);row->addStretch();
     connect(period,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{refresh();});
-    table=new QTableWidget(4,10);
+    root->addSpacing(12);
+    root->addWidget(new QLabel("保留与截短    ·    四条规则与 DATA 触发共享，按行号从上到下首次命中生效。"));
+    root->addWidget(table);
+    auto hint=new QLabel("地址留空匹配全部，端点和 PID 用逗号分隔。截短的载荷无法恢复，掩码与匹配值按小端填写。");
+    hint->setObjectName("hint");root->addWidget(hint);root->addStretch();
+    table->changed=[this]{refresh();};
+}
+RuleTable::RuleTable(bool isTrigger):QTableWidget(4,10),trigger(isTrigger){
+    auto table=this;
     table->setStyleSheet("QTableWidget {gridline-color:#d9e4ef;}");
     table->setHorizontalHeaderLabels({"动作","方向","地址","端点","DATA PID","最短 B","最长 B","偏移 B","掩码 HEX","匹配值 HEX"});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -44,19 +53,23 @@ RetentionEditor::RetentionEditor(){
     for(int i=0;i<4;++i){
         for(int j=0;j<2;++j){
             auto box=new QComboBox;
-            if(!j)box->addItems({"停用","完整保留","截短","触发"});
+            if(!j){
+                box->addItem("停用","");
+                if(trigger)box->addItem("触发","trigger");
+                else{box->addItem("保留","keep");box->addItem("截短","slice");}
+            }
             else box->addItems({"双向","IN","OUT","SETUP"});
             table->setCellWidget(i,j,box);
-            connect(box,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{refresh();});
+            connect(box,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{if(changed)changed();});
         }
         for(int j=2;j<10;++j)table->setItem(i,j,new QTableWidgetItem);
     }
-    connect(table,&QTableWidget::itemChanged,this,[this]{refresh();});
-    root->addWidget(table);
-    hint=new QLabel;hint->setMinimumHeight(24);hint->setWordWrap(true);root->addWidget(hint);
+    connect(table,&QTableWidget::itemChanged,this,[this]{if(changed)changed();});
 }
-void RetentionEditor::load(int i,const QJsonObject &r){
-    combo(table,i,0)->setCurrentIndex(ruleActions.indexOf(r["action"].toString()));
+void RuleTable::load(int i,const QJsonObject &r){
+    auto table=this;
+    auto action=combo(table,i,0);
+    action->setCurrentIndex(action->findData(r["action"].toString()));
     combo(table,i,1)->setCurrentIndex(directions.indexOf(r["direction"].toString("both")));
     auto set=[&](int j,QString x){table->item(i,j)->setText(x);};
     set(2,r["address"].toVariant().toString());set(3,join(r["endpoints"].toArray()));set(4,join(r["pids"].toArray()));
@@ -66,48 +79,49 @@ void RetentionEditor::load(int i,const QJsonObject &r){
         ++j;
     }
 }
-void RetentionEditor::begin(const QString &json){
-    CapturePolicy::fromJson(json);
-    loading=true;
-    original=QJsonDocument::fromJson(json.toUtf8()).object();
+void RuleTable::begin(const policy::Rules &rules){
+    for(int i=0;i<4;++i)load(i,rules[i]);
+}
+bool RuleTable::active(int i)const{
+    return combo(this,i,0)->currentIndex()>0;
+}
+void RuleTable::reserve(int i,bool taken){
+    if(active(i))taken=false;
+    auto action=combo(this,i,0);
+    action->setItemText(0,taken?(trigger?"过滤占用":"触发占用"):"停用");
+    action->setEnabled(!taken);combo(this,i,1)->setEnabled(!taken);
+    for(int j=2;j<10;++j){
+        auto cell=item(i,j);
+        auto flags=cell->flags();flags.setFlag(Qt::ItemIsEnabled,!taken);
+        if(flags!=cell->flags())cell->setFlags(flags);
+    }
+}
+void RetentionEditor::begin(const policy::Draft &d){
+    const auto &original=d.options;
+    table->begin(d.filters);
     sof->setChecked(original["sof"].toBool());lpm->setChecked(original["lpm"].toBool());
     in->setChecked(original["in_nak"].toBool());ping->setChecked(original["ping_nak"].toBool());
     address->setValue(original["poll_address"].toInt());
     period->setCurrentIndex(period->findData(original["nak_summary_ms"].toInt()));
-    auto rules=original["rules"].toArray();
-    for(int i=0;i<4;++i)load(i,rules.at(i).toObject());
-    loading=false;refresh();
+    refresh();
 }
-void RetentionEditor::addTrigger(const Packet &p){
-    int i=0;
-    while(i<4 && combo(table,i,0)->currentIndex())++i;
-    require(i<4,"已有四条规则，请先停用其中一条");
-    require(p.data() && !p.bad() && !p.inferred && p.addr>=0 && p.ep>=0 &&
-            (p.token==In || p.token==Out || p.isSetup()),"请选择已关联到请求的有效 DATA 包");
-    QJsonObject r{{"action","trigger"},{"direction",p.isSetup()?"setup":p.token==In?"in":"out"},
-                  {"endpoints",QJsonArray{p.ep}},{"address",p.addr}};
-    const int bytes=qMin(p.isSetup()?2:4,p.prefixSize());
-    u32 mask=0,value=0;
-    for(int j=0;j<bytes;++j){mask|=255u<<(8*j);value|=u32(quint8(p.raw[j+1]))<<(8*j);}
-    if(mask){r["mask"]=double(mask);r["value"]=double(value);}
-    else r["max_payload"]=0;
-    loading=true;load(i,r);loading=false;refresh();
-    table->selectRow(i);
-}
-QString RetentionEditor::draft()const{
-    auto obj=original;
-    for(auto key:{"sof","lpm","in_nak","ping_nak","poll_address","nak_summary_ms","rules"})obj.remove(key);
+void RetentionEditor::write(policy::Draft &d)const{
+    d.filters=table->rules();
+    auto &obj=d.options;
     if(sof->isChecked())obj["sof"]=true;
     if(lpm->isChecked())obj["lpm"]=true;
     if(in->isChecked())obj["in_nak"]=true;
     if(ping->isChecked())obj["ping_nak"]=true;
     if(address->value())obj["poll_address"]=address->value();
     if((in->isChecked() || ping->isChecked()) && period->currentIndex())obj["nak_summary_ms"]=period->currentData().toInt();
-    QJsonArray rules;
+}
+policy::Rules RuleTable::rules()const{
+    auto table=this;
+    policy::Rules rules;
     for(int i=0;i<4;++i){
         auto action=combo(table,i,0)->currentIndex();
-        if(!action)continue;
-        QJsonObject r{{"action",ruleActions.at(action)},{"direction",directions.at(combo(table,i,1)->currentIndex())}};
+        if(action<=0)continue;
+        QJsonObject r{{"action",combo(table,i,0)->currentData().toString()},{"direction",directions.at(combo(table,i,1)->currentIndex())}};
         auto cell=[&](int j){return table->item(i,j)->text().trimmed();};
         auto number=[i](QString s,int base){
             bool ok=false;
@@ -129,27 +143,13 @@ QString RetentionEditor::draft()const{
             if(!cell(j).isEmpty())r[k]=number(cell(j),j>=8?16:10);
             ++j;
         }
-        rules.append(r);
+        rules[i]=r;
     }
-    if(!rules.isEmpty())obj["rules"]=rules;
-    auto json=QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    CapturePolicy::fromJson(json);
-    return json;
+    return rules;
 }
 void RetentionEditor::refresh(){
-    if(loading)return;
-    if(changed)changed();
     bool enabled=in->isChecked() || ping->isChecked();
     period->setEnabled(enabled);address->setEnabled(enabled);
-    try{
-        auto p=CapturePolicy::fromJson(draft());
-        QString note=p.summaryMs()?"非零地址与端点按管道汇总，无法恢复每次轮询的时刻。EP0 轮询可逐包还原。":
-                                  "NAK 不做有损汇总。";
-        if(p.statisticsOnly())note="仅统计模式不保留包。";
-        if(p.slices())note+=" 截短的有效载荷无法恢复。";
-        hint->setText(note+"   从上到下首次命中生效。端点、PID 用逗号分隔，十六进制按小端输入。");
-        hint->setStyleSheet("color:#17655e");apply->setEnabled(true);
-    }catch(const Failure &e){
-        hint->setText(e.text);hint->setStyleSheet("color:#be3041");apply->setEnabled(false);
-    }
+    if(changed)changed();
+}
 }

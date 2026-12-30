@@ -51,8 +51,9 @@ class Window:
                 guard["speed"] = s["speed"]
             if "hideNak" in s:
                 guard["hideNak"] = s["hideNak"]
-            if "retention" in s:
-                guard["retention"] = s["retention"]
+            for key in ("policyPage", "policyDraft", "triggerSource", "watchEvent"):
+                if key in s:
+                    guard[key] = s[key]
             if "hardware" in s:
                 guard["hardware"] = s["hardware"]
             # Row preview pauses auto-follow before Qt rechecks the guard.
@@ -93,7 +94,7 @@ TOOLS = [
      "description": "Inspect the enabled USB Scope window, controls, current state and screenshot. Review before acting.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "scope_step",
-     "description": "Perform one visible in-app action after observing. Inspect both PNGs, state and checks before the next action. On failure observe again. Use only the commands listed by scope_observe. After open and streams on, loadStreams accepts an absolute local JSON path and waits for archive reanalysis. setStreams accepts the endpoint array directly. Read streamConfig, streamAddresses and streamCandidates for current manual settings and observed traffic. For PCM use metric 3, audioChannel all or 1-based, audioRange all or start:end (zero-based frames, exclusive end), audioViewport all or selection or start:end (view only), audioLocate data:0 / token:0 / sof:0 / packet:seq / control:seq. exportWav requires a new absolute local .wav path. Only use audioPlay or export audio when requested.",
+     "description": "Perform one visible in-app action after observing. Inspect both PNGs, state and checks before the next action. On failure observe again. Use only the commands listed by scope_observe. In FILTER mode use policy filter/trigger/window/manage/cancel, triggerSource none/setup/data/bus/advanced, watchEvent for advanced steps, preview on manage, and applyPolicy to commit. preset and hardware directly apply validated policies outside the editor. Use controlTransfer with a SETUP token or DATA0 number. Read control for stages, diagnosis, next and nextSuccess. controlStage accepts setup/data/status/last/source. nextControl accepts empty or success. previewSetup accepts 8 hex bytes with ?? wildcards, or empty for the current trigger. setupTrigger applies a packet number or 8 bytes without starting capture. exportControl needs a new absolute PNG path. After open and streams on, loadStreams accepts an absolute local JSON path and waits for archive reanalysis. setStreams accepts the endpoint array directly. Read streamConfig, streamAddresses and streamCandidates for current manual settings and observed traffic. For PCM use metric 3, audioChannel all or 1-based, audioRange all or start:end (zero-based frames, exclusive end), audioViewport all or selection or start:end (view only), audioLocate data:0 / token:0 / sof:0 / packet:seq / control:seq. exportWav requires a new absolute local .wav path. Only use audioPlay or export audio when requested.",
      "inputSchema": {"type": "object", "required": ["op"], "additionalProperties": False,
                      "properties": {"op": {"type": "string"}, "value": {"oneOf": [
                          {"type": "string"}, {"type": "array", "items": {"type": "object"},

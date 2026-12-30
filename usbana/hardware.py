@@ -97,8 +97,10 @@ def _slot(rule):
     setup = direction == "setup"
     ep = r.pop("endpoints", [0] if setup else None)
     ids = r.pop("pids", ["DATA0"] if setup else list(_PIDS))
-    if type(ep) is not list or type(ids) is not list or not ep or not ids:
-        raise ValueError("expected nonempty endpoints and pids")
+    if type(ep) is not list or not ep:
+        raise ValueError("expected a nonempty endpoints list")
+    if type(ids) is not list or not ids:
+        raise ValueError("expected a nonempty pids list or omit pids for defaults")
     key = ("", "keep", "slice", "trigger").index(action) << 29
     key |= (1 << 31) if setup else ("", "in", "out", "both").index(direction) << 23
     key |= _uint(r.pop("address", 0), 127) << 16

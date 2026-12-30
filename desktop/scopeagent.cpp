@@ -65,7 +65,7 @@ ScopeAgent::ScopeAgent(QWidget *owner,const ScopeControls &controls)
     });
     connect(new QShortcut(QKeySequence(Qt::Key_Escape),owner),&QShortcut::activated,
             this,[this]{c.toggle->setChecked(false);});
-    bindFilters(); bindCapture(); bindNavigation();
+    bindFilters(); bindCapture(); bindNavigation(); c.control.bind(driver);c.policy.bind(driver);
 }
 
 State ScopeAgent::state() const{
@@ -75,11 +75,10 @@ State ScopeAgent::state() const{
     j["agentOwned"]=j["busy"].toBool() && !owned.isEmpty() && j["file"].toString()==owned;
     j["speed"]=c.speed->currentData().toString();
     j["mode"]=c.mode->currentIndex()?"filter":"raw";
-    j["preset"]=c.presets->currentData(Qt::UserRole+1).toString();
-    j["hardware"]=c.hardware->text();
-    j["retention"]=c.retention->isChecked();j["estimate"]=c.estimate->text();
-    j["editor"]=c.editor->isChecked();j["stats"]=c.stats->isChecked();j["bus"]=c.bus->isChecked();
+    c.policy.describe(j);
+    j["stats"]=c.stats->isChecked();j["bus"]=c.bus->isChecked();
     j["traffic"]=c.traffic->isChecked();j["trafficQuery"]=c.trafficQuery->text();
+    j["control"]=c.control.selected();
     j["trafficSeq"]=QString::number(c.trafficSeq());
     j["protocolMode"]=c.protocolMode->currentIndex();j["protocolPage"]=c.protocolPage->value();
     j["protocolPages"]=c.protocolPage->maximum();j["protocolSearching"]=c.protocolSearching();
@@ -88,7 +87,7 @@ State ScopeAgent::state() const{
     j["plotSpan"]=QString::number(c.plotSpan());
     j["protocolRow"]=c.protocolGrid->currentRow()+1;
     j["protocolRows"]=c.protocolGrid->rowCount();
-    j["watchEvent"]=c.event->currentData().toString();
+
     j["duration"]=c.duration->value();j["filter"]=c.filter->text();
     j["pid"]=c.pid->currentIndex()?c.pid->currentText():"*";
     j["addr"]=c.address->currentIndex()-1;j["ep"]=c.endpoint->currentIndex()-1;
@@ -100,8 +99,8 @@ State ScopeAgent::state() const{
     return j;
 }
 void ScopeAgent::bindFilters(){
-    for(QString key:{"editor","retention","stats","bus","traffic"}){
-        auto b=key=="retention"?c.retention:key=="editor"?c.editor:key=="stats"?c.stats:key=="traffic"?c.traffic:c.bus;
+    for(QString key:{"stats","bus","traffic"}){
+        auto b=key=="stats"?c.stats:key=="traffic"?c.traffic:c.bus;
         driver.controls[key]=b;
         driver.commands[key]=[=](QString arg,const State &s){
             check(idle(s) && (arg=="on" || arg=="off"),"需要空闲状态，选项为 on/off");
@@ -110,19 +109,6 @@ void ScopeAgent::bindFilters(){
             p.requirePixels=s[key].toBool()!=on;return p;
         };
     }
-    driver.controls["applyRetention"]=c.applyRetention;driver.controls["preview"]=c.preview;
-    driver.commands["applyRetention"]=[this](QString,const State &s){
-        check(idle(s) && s["retention"].toBool(),"请先打开过滤编辑器");
-        auto p=action("applyRetention","应用硬件过滤",{{"retention",false}},[this]{c.applyRetention->click();});
-        p.resultTarget="hardware";return p;
-    };
-    driver.commands["preview"]=[this](QString,const State &s){
-        check(idle(s) && c.preview->isEnabled(),"请先打开 RAW 归档");
-        auto p=action("preview","RAW 预演",{},[this]{c.preview->click();});
-        p.settled=[](const State &x){auto msg=x["estimate"].toString();return !msg.isEmpty() && !msg.startsWith("正在");};
-        p.timeoutMs=60000;return p;
-    };
-    driver.controls["applyEvent"]=c.applyEvent;driver.controls["watchEvent"]=c.event;
     driver.controls["trafficQuery"]=c.trafficQuery;driver.controls["trafficJump"]=c.trafficJump;
     driver.controls["transaction"]=c.transaction;driver.controls["related"]=c.related;
     driver.controls["protocolMode"]=c.protocolMode;driver.controls["protocolPage"]=c.protocolPage;
@@ -189,24 +175,6 @@ void ScopeAgent::bindFilters(){
         auto p=action("trafficJump","定位协议首包",{{"traffic",false},{"seq",s["trafficSeq"]}},[=]{c.trafficJump->click();});
         p.resultTarget="packets";p.settled=ready;return p;
     };
-    driver.commands["applyEvent"]=[this](QString,const State &s){
-        check(idle(s) && s["editor"].toBool(),"请先打开事件编辑器");
-        auto p=action("applyEvent","应用事件策略",{{"editor",false}},[this]{c.applyEvent->click();});
-        p.resultTarget="hardware";return p;
-    };
-    driver.commands["watchEvent"]=[this](QString arg,const State &s){
-        int idx=c.event->findData(arg);
-        check(idx>=0 && idle(s) && s["editor"].toBool(),"无法选择该事件");
-        auto p=action("watchEvent","选择 "+c.event->itemText(idx),{{"watchEvent",arg}},[=]{c.event->setCurrentIndex(idx);});
-        p.requirePixels=s["watchEvent"]!=arg;return p;
-    };
-    driver.controls["hardware"]=c.hardware;
-    driver.commands["hardware"]=[this](const QString &arg,const State &s){
-        check(idle(s) && c.mode->currentIndex()==1 && arg.size()<=c.hardware->maxLength()
-              && !arg.contains('\n') && !arg.contains('\r'),"需要空闲的 FILTER 模式和单行硬件策略");
-        auto p=action("hardware","编辑采集前硬件策略",{{"hardware",arg}},{});
-        p.editor=c.hardware;p.input=arg;p.requirePixels=s["hardware"]!=arg;return p;
-    };
     driver.commands["filter"]=[this](const QString &arg,const State &s){
         check(arg.size()<=c.filter->maxLength() && !arg.contains('\n') && !arg.contains('\r'),"无效的单行过滤条件");
         auto p=action("filter",arg.isEmpty()?"清空过滤框":"输入 Filter 条件",{{"filter",arg},{"valid",true}},{});
@@ -239,21 +207,18 @@ void ScopeAgent::bindFilters(){
         driver.commands[key]=[=](QString value,const State &s){
             const int idx=key=="mode"?(value=="raw"?0:value=="filter"?1:-1):
                 key=="speed"?box->findData(value):
-                key=="preset"?box->findData(value,Qt::UserRole+1):
                 value=="*"?0:box->findText(value,Qt::MatchFixedString);
             check(idx>=0,"无效的下拉选项");
             QJsonValue expected=idx?box->itemText(idx):QString("*");
-            if(key=="mode" || key=="preset" || key=="speed")expected=value;
-            if(key=="preset")check(idle(s) && c.mode->currentIndex()==1,"需要空闲的 FILTER 模式");
+            if(key=="mode" || key=="speed")expected=value;
             if(key=="addr" || key=="ep")expected=idx-1;
             auto p=action(key,"选择 "+box->itemText(idx),{{key,expected}},[=]{
                 box->setCurrentIndex(idx);
-                if(key=="preset")box->activated(idx);
             });
             p.settled=filtered;p.requirePixels=expected!=s[key];return p;
         };
     };
-    combo("speed",c.speed);combo("mode",c.mode);combo("preset",c.presets);combo("pid",c.pid);combo("addr",c.address);combo("ep",c.endpoint);
+    combo("speed",c.speed);combo("mode",c.mode);combo("pid",c.pid);combo("addr",c.address);combo("ep",c.endpoint);
 }
 void ScopeAgent::bindCapture(){
     driver.commands["duration"]=[this](QString value,const State &s){

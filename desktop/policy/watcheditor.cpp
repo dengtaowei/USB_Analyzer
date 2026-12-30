@@ -1,8 +1,15 @@
 #include "watcheditor.h"
-#include "hardware.h"
-#include "protocol.h"
 
+namespace scopeui {
 namespace {
+void observeFields(QWidget *section,std::function<void()> notify,QComboBox *ignore=nullptr){
+    for(auto box:section->findChildren<QSpinBox*>())
+        QObject::connect(box,qOverload<int>(&QSpinBox::valueChanged),section,notify);
+    for(auto box:section->findChildren<QComboBox*>())if(box!=ignore)
+        QObject::connect(box,qOverload<int>(&QComboBox::currentIndexChanged),section,notify);
+    for(auto box:section->findChildren<QCheckBox*>())QObject::connect(box,&QCheckBox::toggled,section,notify);
+    for(auto field:section->findChildren<QLineEdit*>())QObject::connect(field,&QLineEdit::textEdited,section,notify);
+}
 QStringList names(){
     static const QStringList ids=[]{
         QFile f(":/ui/events.json");
@@ -62,10 +69,7 @@ WatchEditor::WatchEditor(){
     auto v=new QVBoxLayout(this);v->setContentsMargins(10,6,10,8);
     auto head=row(v);
     field(head,"事件序列",stage);head->addWidget(add);head->addWidget(drop);
-    auto load=new QPushButton("导入 JSON"),write=new QPushButton("导出 JSON");
-    error->setStyleSheet("color:#aa3928");error->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    head->addWidget(error,1);head->addWidget(load);head->addWidget(write);
-    apply->setObjectName("go");head->addWidget(apply);
+    error->setStyleSheet("color:#aa3928");head->addWidget(error,1);
     v->addWidget(tabs);
     auto page=[&](QString title){
         auto frame=new QWidget;tabs->addTab(frame,title);
@@ -105,20 +109,6 @@ WatchEditor::WatchEditor(){
         for(int j=0;j<3;++j)r->addWidget(actions[i][j]=new QCheckBox(act[j]));
         r->addStretch();
     }
-    auto common=page("采集窗口与外部信号");
-    auto r=row(common);
-    field(r,"预触发 ms",pre=spin(-1,43200000,"流式"));field(r,"触发后 ms",post=spin(-1,43200000,"至结束"));
-    field(r,"统计周期 ms",period=spin(0,43200000,"关闭"));r->addWidget(only);r->addStretch();
-    input->addItems({"off","rising","falling"});output->addItems({"off","high","low"});
-    auto pins=row(common);
-    field(pins,"T19 输入",input);field(pins,"J15 输出",output);field(pins,"脉宽 ticks",width=number());
-    pins->addWidget(new QLabel("3.3 V 逻辑    ·    60,000 ticks = 1 ms"));pins->addStretch();
-    auto tracking=page("端点监视");
-    auto line=row(tracking);
-    line->addWidget(monitor);pipeDir->addItems({"in","out"});
-    field(line,"地址",pipeAddr=spin(1,127));field(line,"端点",pipeEp=spin(1,15));field(line,"方向",pipeDir);
-    field(line,"周期 × 125 μs",stride=spin(0,1023,"非周期"));stride->setToolTip("FS 每帧为 8 个单位，1 ms 周期填 8");line->addStretch();
-    tracking->addWidget(new QLabel("需启用统计周期。非周期适用于已确认的 Bulk / 中断端点。周期模式按相邻 DATA 间隔估算缺期，1 微帧 = 125 μs。"));
     connect(stage,QOverload<int>::of(&QComboBox::activated),this,[this](int index){
         try{saveStep();selectStep(index);}catch(const uba::Failure &e){stage->setCurrentIndex(current);fail(e.text);}
     });
@@ -135,50 +125,25 @@ WatchEditor::WatchEditor(){
             steps.removeLast();selectStep(qMin(current,steps.size()-1));
         }catch(const uba::Failure &e){fail(e.text);}
     });
-    connect(apply,&QPushButton::clicked,this,[this]{
-        try{commit(policy());}catch(const uba::Failure &e){fail(e.text);}
-    });
-    connect(load,&QPushButton::clicked,this,[this]{
-        const auto name=QFileDialog::getOpenFileName(this,"导入策略",{},"JSON (*.json)");
-        if(name.isEmpty())return;
-        try{
-            QFile f(name);uba::require(f.open(QIODevice::ReadOnly) && f.size()<=65536,"无法读取策略或文件过大");
-            begin(QString::fromUtf8(f.readAll()));
-        }catch(const uba::Failure &e){fail(e.text);}
-    });
-    connect(write,&QPushButton::clicked,this,[this]{
-        try{
-            auto raw=QJsonDocument::fromJson(policy().toUtf8()).toJson();
-            auto name=QFileDialog::getSaveFileName(this,"保存策略","filter.json","JSON (*.json)");
-            if(name.isEmpty())return;
-            QSaveFile f(name);
-            uba::require(f.open(QIODevice::WriteOnly) && f.write(raw)==raw.size() && f.commit(),"写入失败");
-            fail({});
-        }catch(const uba::Failure &e){fail(e.text);}
-    });
+    auto notify=[this]{if(!selecting && changed)changed();};
+    observeFields(this,notify,stage);
+    for(auto button:{add,drop})connect(button,&QPushButton::clicked,this,notify);
 }
 void WatchEditor::fail(const QString &msg){error->setText(msg);error->setToolTip(msg);}
-void WatchEditor::begin(const QString &json){
-    if(!json.trimmed().isEmpty())uba::CapturePolicy::fromJson(json);
-    source=QJsonDocument::fromJson(json.toUtf8()).object();
-    steps=source["steps"].toArray();
-    pre->setValue(source["pre_ms"].toInt(-1));post->setValue(source["post_ms"].toInt(-1));
-    period->setValue(source["stats_ms"].toInt());only->setChecked(source["stats_only"].toBool());
-    const auto m=source.value("monitor").toObject();
-    monitor->setChecked(!m.isEmpty());pipeAddr->setValue(m.value("address").toInt(1));
-    pipeEp->setValue(m.value("endpoint").toInt(1));pipeDir->setCurrentText(m.value("direction").toString("in"));
-    stride->setValue(m.value("period_uf").toInt());
-    auto g=source["gpio"].toObject();
-    input->setCurrentText(g["input"].toString("off"));output->setCurrentText(g["output"].toString("off"));
-    width->setText(digits(g["width_ticks"],10,60));
-    selectStep(steps.isEmpty()?-1:0);tabs->setCurrentIndex(steps.isEmpty()?3:0);
+void WatchEditor::begin(QJsonArray value){
+    steps=std::move(value);
+    selectStep(steps.isEmpty()?-1:0);tabs->setCurrentIndex(0);
+}
+QJsonArray WatchEditor::sequence(){
+    saveStep();return steps;
 }
 void WatchEditor::selectStep(int index){
+    QScopedValueRollback<bool> guard(selecting,true);
     fail({});current=index;stage->clear();
     for(int i=0;i<steps.size();++i)stage->addItem(QString("S%1").arg(i+1));
     stage->setCurrentIndex(index);add->setEnabled(steps.size()<4);drop->setEnabled(index>=0);
     for(int i=0;i<3;++i)tabs->setTabEnabled(i,index>=0);
-    if(index<0){tabs->setCurrentIndex(3);return;}
+    if(index<0)return;
     auto s=steps.at(index).toObject();
     eventBox->setCurrentIndex(eventBox->findData(s["event"].toString()));
     dir->setCurrentText(s["direction"].toString("any"));address->setValue(s["address"].toInt(-1));
@@ -224,11 +189,52 @@ void WatchEditor::saveStep(){
     if(combine->currentIndex())s["combine"]="any";
     steps[current]=s;
 }
-QString WatchEditor::policy(){
-    saveStep();
-    QJsonObject draft=source;
-    if(steps.isEmpty())draft.remove("steps");else draft["steps"]=steps;
-    put(draft,"pre_ms",pre->value(),-1);put(draft,"post_ms",post->value(),-1);
+WindowEditor::WindowEditor(){
+    auto common=new QVBoxLayout(this);
+    common->setSpacing(14);
+    common->addWidget(new QLabel("触发时间与统计   ·   流式采集不保留预触发窗口，统计和预触发窗口不可同时启用。"));
+    auto r=row(common);
+    field(r,"预触发 ms",pre=spin(-1,43200000,"流式"));field(r,"触发后 ms",post=spin(-1,43200000,"至结束"));
+    field(r,"统计周期 ms",period=spin(0,43200000,"关闭"));r->addWidget(only);r->addStretch();
+    input->addItems({"off","rising","falling"});output->addItems({"off","high","low"});
+    common->addWidget(new QLabel("外部信号"));
+    auto pins=row(common);
+    field(pins,"T19 输入",input);field(pins,"J15 输出",output);field(pins,"脉宽 ticks",width=number());
+    pins->addWidget(new QLabel("3.3 V 逻辑    ·    60,000 ticks = 1 ms"));pins->addStretch();
+    auto tracking=common;
+    auto line=row(tracking);
+    line->addWidget(monitor);pipeDir->addItems({"in","out"});
+    field(line,"地址",pipeAddr=spin(1,127));field(line,"端点",pipeEp=spin(1,15));field(line,"方向",pipeDir);
+    field(line,"周期 × 125 μs",stride=spin(0,1023,"非周期"));stride->setToolTip("FS 每帧为 8 个单位，1 ms 周期填 8");line->addStretch();
+    tracking->addWidget(new QLabel("需启用统计周期。非周期适用于已确认的 Bulk / 中断端点。周期模式按相邻 DATA 间隔估算缺期，1 微帧 = 125 μs。"));
+    common->addStretch();
+    observeFields(this,[this]{if(changed)changed();});
+}
+void WindowEditor::enableTiming(bool on,bool defaults){
+    pre->setEnabled(on);post->setEnabled(on);
+    if(defaults && newTrigger){
+        if(!period->value())pre->setValue(uba::policy::Draft::SetupPreMs);
+        post->setValue(uba::policy::Draft::SetupPostMs);
+    }
+    if(on)newTrigger=false;
+}
+void WindowEditor::begin(const uba::policy::Draft &d){
+    newTrigger=d.source==uba::policy::Source::None;
+    const auto &source=d.options;
+    pre->setValue(d.pre);post->setValue(d.post);
+    period->setValue(source["stats_ms"].toInt());only->setChecked(source["stats_only"].toBool());
+    const auto m=source.value("monitor").toObject();
+    monitor->setChecked(!m.isEmpty());pipeAddr->setValue(m.value("address").toInt(1));
+    pipeEp->setValue(m.value("endpoint").toInt(1));pipeDir->setCurrentText(m.value("direction").toString("in"));
+    stride->setValue(m.value("period_uf").toInt());
+    auto g=source["gpio"].toObject();
+    input->setCurrentText(g["input"].toString("off"));output->setCurrentText(g["output"].toString("off"));
+    width->setText(digits(g["width_ticks"],10,60));
+
+}
+void WindowEditor::write(uba::policy::Draft &d)const{
+    auto &draft=d.options;
+    d.pre=pre->value();d.post=post->value();
     put(draft,"stats_ms",period->value(),0);
     if(only->isChecked())draft["stats_only"]=true;else draft.remove("stats_only");
     if(monitor->isChecked()){
@@ -239,8 +245,5 @@ QString WatchEditor::policy(){
     if(input->currentIndex() || output->currentIndex() || n!=60)
         draft["gpio"]=QJsonObject{{"input",input->currentText()},{"output",output->currentText()},{"width_ticks",n}};
     else draft.remove("gpio");
-    auto json=QString::fromUtf8(QJsonDocument(draft).toJson(QJsonDocument::Compact));
-    uba::require(json.size()<=4096,"策略超过 4096 字符");
-    uba::CapturePolicy::fromJson(json);
-    return json;
+}
 }

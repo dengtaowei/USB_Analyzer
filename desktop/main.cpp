@@ -19,7 +19,7 @@ using namespace uba;
 // Headless verification uses exactly the same session, page decoder and filter.
 static int inspect(QCoreApplication &app) {
     QCommandLineParser cli;
-    for (QString s:{"inspect","json","wav","stream","audio-range","gain-db","speed","capture-ms","stop-ms","filter","export","page","streams","hardware"})
+    for (QString s:{"inspect","json","wav","stream","audio-range","gain-db","speed","capture-ms","stop-ms","filter","export","page","streams","hardware","control","setup-pattern"})
         cli.addOption({s,s,"value"});
     cli.addOption({"preview-policy","estimate FILTER packet records on a RAW archive"});
     cli.addOption({"all-sof","show SOF"});
@@ -107,6 +107,18 @@ static int inspect(QCoreApplication &app) {
         auto index=cli.value("protocol-page").toUInt(&valid);
         require(valid,"无效协议页码");
         if(auto report=run.traffic->latest())j["traffic"]=report->json(index);
+        if(cli.isSet("control") || cli.isSet("setup-pattern")){
+            auto report=run.traffic->latest();
+            require(bool(report),"协议分析索引不可用");
+            if(cli.isSet("control"))j["control"]=control::detail(*report,cli.value("control").toULongLong()).json();
+            if(cli.isSet("setup-pattern")){
+                const auto pattern=control::Pattern::parse(cli.value("setup-pattern"));
+                const auto hits=control::matches(*report,pattern);
+                QJsonArray rows;
+                for(auto seq:hits)rows.append(double(seq));
+                j["setupHits"]=rows;
+            }
+        }
         if(cli.isSet("query") || cli.isSet("fold-nak")){
             auto report=run.traffic->latest();
             require(bool(report),"协议分析索引不可用");

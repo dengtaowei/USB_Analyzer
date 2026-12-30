@@ -1,4 +1,5 @@
 #pragma once
+#include "control/detail.h"
 #include "analysis.h"
 #include <QJsonObject>
 #include "rowindex.h"
@@ -41,6 +42,8 @@ struct TrafficReport {
     RowIndex<Observation> events,bus;
     u64 firstTick=UINT64_MAX,lastTick=0,busEnd=0;
     RowIndex<Transaction> transactions;
+    RowIndex<control::Record,128> controlIndex;
+    u64 generation=0;
     RowIndex<DeviceDescriptors,16> history;
     QVector<DeviceDescriptors> devices;
     QVector<Observation> endpoints;

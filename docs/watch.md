@@ -4,8 +4,8 @@
 
 ## 先试一次枚举
 
-1. 选择 **FILTER → 枚举触发 · 前后窗口**。点击 **编辑事件**，查看 S1 的 SETUP 数据。载荷从第 0 字节开始，小端掩码输入 `FFFF`，值输入 `680`，即线上 `80 06`。JSON 保留十进制整数。
-2. 在“采集窗口与外部信号”中设置触发前后各 100 ms。时长上限包括等待触发的时间。点 **应用策略**，再点 **开始采集**。编辑期间不能发起采集，取消编辑保留原策略。支持导入、导出 JSON。
+1. 在 **FILTER → 采集策略** 载入“枚举触发 · 前后窗口”。打开 **触发条件 → 高级事件序列**，查看 S1 的 SETUP 数据。载荷从第 0 字节开始，小端掩码输入 `FFFF`，值输入 `680`，即线上 `80 06`。JSON 保留十进制整数。
+2. 在“采集窗口”中设置触发前后各 100 ms。时长上限包括等待触发的时间。点 **应用策略**，再点 **开始采集**。编辑期间不能发起采集，取消编辑保留原策略。支持导入、导出 JSON。
 3. 发起新的 GET_DESCRIPTOR 请求。结束后点击 **定位触发 S1**，跳转到匹配的 DATA0。旧的 DATA 保留规则 R1–R4 指向令牌。超时和外部输入等独立事件只有时间戳，包号为 0。
 4. 想看第二步条件，导入 [events.json](../examples/events.json)。S1 标记标准描述符请求，S2 等待 EP0 上的 ACK，超过 10 ms 也触发，结果由 timeout 区分。
 
@@ -21,7 +21,7 @@ python -m usbana record build/traffic.uba --run 906 --ms 10000 --preset traffic
 
 ## 恢复后的第一个 SOF
 
-在 FILTER 的事件编辑器中导入 [resume-sof.json](../examples/resume-sof.json)，或在项目根目录执行以下命令。测试全速设备时将 `hs` 改为 `fs`。
+在 **FILTER → 采集策略 → 策略管理** 中导入 [resume-sof.json](../examples/resume-sof.json)，或在项目根目录执行以下命令。测试全速设备时将 `hs` 改为 `fs`。
 
 ```powershell
 python -m usbana record build/wake-sof.uba --run 907 --ms 60000 --speed hs --hardware examples/resume-sof.json
@@ -56,7 +56,7 @@ S1 等待挂起，S2 标记恢复判定，S3 在随后首个校验通过的 SOF 
 | event | 包级 packet、pid_error、crc5、crc16、rx_error、length_error、error、data、token、setup、sof，握手 nak、ack、nyet、stall，推断或外部事件见下 |
 | direction / address / endpoint / pid | any、in、out、setup、ping。地址 0–127，端点 0–15，PID 低四位 0–15。省略代表不限，事件地址 0 精确匹配默认地址。无关联信息的包无法匹配限定管道 |
 | windows / combine | 最多两项，每项含 0–1023 的 offset、非零 32 位 mask、value 和可选 not。按载荷小端整数比较，value 在 mask 外必须为 0。缺字节的窗口连 NOT 也不成立。all 要求所有窗口成立，any 允许另一个完整窗口独立成立 |
-| min_payload / max_payload | 0–1024 B，包含边界。载荷条件仅适用于 data、setup、silence、toggle、retry。SETUP 最多 8 B |
+| min_payload / max_payload | 0–1024 B，包含边界。载荷条件仅适用于 data、setup、silence、toggle、retry。SETUP 载荷固定为 8 B，区间必须包含 8。匹配后续数据阶段的请求长度请使用 wLength（偏移 6、7 的小端字段） |
 | times / consecutive | 阈值 1–65535。默认累计，连续握手计数会被同一匹配范围内的其他响应打断。需要单一端点语义时明确指定管道 |
 | min_ticks / max_ticks | 相邻匹配事件起点间隔，包含上下限。0 禁用对应边界。启用后至少要有两次样本 |
 | timeout_ticks | 从进入该步骤起计，0 关闭。silence 必须填写，收到匹配 DATA 重新计时。总线进入空闲后暂停超时判断。空总线从采集开始可直接等静默 |

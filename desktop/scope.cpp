@@ -1,11 +1,9 @@
 #include "scope.h"
+#include "policy/policyeditor.h"
+#include "control/evidence.h"
 #include "theme/theme.h"
 #include "busview.h"
 #include "hardware.h"
-#include "watcheditor.h"
-#include "retentioneditor.h"
-#include "preview.h"
-#include <QtConcurrent>
 #include "scopeagent.h"
 #include "packetview.h"
 #include "iso/view.h"
@@ -62,20 +60,33 @@ class Scope final:public QMainWindow {
     QComboBox *speed=new QComboBox,*mode=new QComboBox,*pid=new QComboBox,*addr=new QComboBox,*ep=new QComboBox;
     QSpinBox *duration=new QSpinBox;
     QLineEdit *expr=new QLineEdit;
-    QLineEdit *hardware=new QLineEdit;
-    QComboBox *presets=new QComboBox;
-    QPushButton *jumpTrigger=new QPushButton;
-    QPushButton *edit=button("编辑事件"),*statView=button("端点统计");
-    QPushButton *retention=button("编辑过滤"),*simulate=button("RAW 预演");
-    RetentionEditor *retentionEditor=new RetentionEditor;
-    QLabel *estimate=new QLabel;
-    std::shared_ptr<std::atomic<bool>> previewCancel;
-    void clearPreview(){
-        if(previewCancel)*previewCancel=true;
-        previewCancel.reset();estimate->clear();estimate->hide();
-    }
-    bool editing()const{return edit->isChecked() || retention->isChecked();}
-    WatchEditor *editor=new WatchEditor;
+    QString hardware;
+    PolicyEditor *policyEditor=new PolicyEditor;
+    QWidget *workspace=new QWidget,*bankRow=new QWidget;
+    QPushButton *policyButton=button("采集策略"),*backToPolicy=button("返回采集策略");
+    QLabel *policySummary=text("","title");
+    QPushButton *jumpTrigger=new QPushButton,*statView=button("端点统计");
+    QJsonObject setupPreview;
+    void clearPreview(){setupPreview={};}
+    bool drafting=false;
+    bool editing()const{return drafting;}
+    void editSetup(u64 packet);
+    policy::Draft currentDraft()const;
+    control::Record setupRecord(u64 packet)const;
+    void beginPolicy(const policy::Draft &,std::optional<control::Record> packet={});
+    void closePolicy();
+    struct PacketBookmark {
+        Filter applied;
+        QString expression;
+        int pid,address,endpoint,page,row,scrollX,scrollY;
+        bool hideSof,hideNak,errors,follow;
+        QPushButton *view;
+    };
+    std::optional<PacketBookmark> bookmark;
+    void previewPolicyPacket(u64 seq);
+    void returnToPolicy();
+    void applyPolicy(const QString &);
+    void describePolicy();
     QTableWidget *statTable=new QTableWidget;
     void showSnapshots();
     QCheckBox *hide=new QCheckBox("隐藏 SOF"),*onlyBad=new QCheckBox("仅异常"),*follow=new QCheckBox("跟随");
@@ -153,7 +164,7 @@ protected:
         e->accept();
     }
     void dragEnterEvent(QDragEnterEvent *e) override{
-        if(!busy && e->mimeData()->hasUrls() && e->mimeData()->urls().first().toLocalFile().endsWith(".uba",Qt::CaseInsensitive)) e->acceptProposedAction();
+        if(!busy && !editing() && e->mimeData()->hasUrls() && e->mimeData()->urls().first().toLocalFile().endsWith(".uba",Qt::CaseInsensitive)) e->acceptProposedAction();
     }
     void dropEvent(QDropEvent *e) override{load(e->mimeData()->urls().first().toLocalFile());}
 };
@@ -173,12 +184,12 @@ void Scope::layoutUi(){
     auto body=new QVBoxLayout;body->setContentsMargins(12,11,12,8);body->setSpacing(9);column->addLayout(body,1);
     auto tools=bar(body,"toolbar",12,9);
     tools->setSpacing(Theme::toolbarSpacing());
-    mode->addItems({"RAW  原始包","FILTER  硬件过滤"});
+    mode->addItems({"RAW","FILTER"});
     mode->setToolTip("RAW 全量采集。FILTER 可汇总空闲、压缩轮询，并按顺序执行最多四条保留、截短或触发规则。");
     duration->setRange(1,CapturePolicy().maxMs()/1000);duration->setValue(60);duration->setSuffix(" 秒");duration->setMinimumWidth(90);
     tools->addWidget(go);tools->addWidget(stop);tools->addSpacing(10);
-    speed->addItem("HS  480 Mb/s","hs");speed->addItem("FS  12 Mb/s","fs");
-    speed->setToolTip("J4 被测总线速率，开始采集时应用。根据被测设备实际速率手动选择。");
+    speed->addItem("HS","hs");speed->addItem("FS","fs");
+    speed->setToolTip("J4 被测总线速率，HS 480 Mb/s，FS 12 Mb/s。开始采集时应用。根据被测设备实际速率手动选择。");
     tools->addWidget(text("监听","hint"));tools->addWidget(speed);
     tools->addWidget(text("模式","hint"));tools->addWidget(mode);
     tools->addWidget(text("时长上限","hint"));tools->addWidget(duration);
@@ -191,106 +202,27 @@ void Scope::layoutUi(){
     isoToggle->setCheckable(true);isoToggle->setToolTip("切换数据包与等时流分析   Ctrl+I");
     isoToggle->setShortcut(QKeySequence("Ctrl+I"));tools->addWidget(isoToggle);
     tools->addWidget(folder);tools->addWidget(open);tools->addWidget(save);
-    auto bankRow=new QWidget;
     auto bankBar=new QHBoxLayout(bankRow);bankBar->setContentsMargins(0,0,0,0);
     body->addWidget(bankRow);bankRow->hide();
-    QFile catalog(":/ui/presets.json");
-    require(catalog.open(QIODevice::ReadOnly),"无法加载硬件预设");
-    for(auto item:QJsonDocument::fromJson(catalog.readAll()).array()){
-        const auto entry=item.toObject();
-        const auto data=QJsonDocument(entry["policy"].toObject()).toJson(QJsonDocument::Compact);
-        presets->addItem(entry["label"].toString(),QString::fromUtf8(data));
-        presets->setItemData(presets->count()-1,entry["id"].toString(),Qt::UserRole+1);
-    }
-    require(presets->count()>0,"硬件预设为空");
-    presets->addItem("自定义策略");
-    presets->setItemData(presets->count()-1,"custom",Qt::UserRole+1);
-    auto usePreset=[this](int i){
-        if(presets->itemData(i).isValid())hardware->setText(presets->itemData(i).toString());
-    };
-    usePreset(0);
-    connect(presets,QOverload<int>::of(&QComboBox::activated),this,usePreset);
-    hardware->setMaxLength(65536);
-    hardware->setToolTip("可单独开启压缩。规则按顺序首次匹配，offset 从载荷第 0 字节起算，mask 和 value 为 32 位小端。"
-                         "截短的中间内容无法恢复。post_ms 控制首次触发后的采集时长。");
-    bankBar->addWidget(text("硬件策略","hint"));bankBar->addWidget(presets);
-    bankBar->addWidget(hardware,1);
-    auto effect=text("","hint");bankBar->addWidget(effect);
-    retention->setCheckable(true);bankBar->addWidget(retention);bankBar->addWidget(simulate);
-    simulate->setToolTip("打开完整 RAW 归档后，在后台预演当前过滤策略，不访问设备");
-    retentionEditor->hide();body->addWidget(retentionEditor);
-    estimate->setWordWrap(true);estimate->setStyleSheet("color:#155b60;background:#e7f6f3;padding:6px");
-    estimate->hide();body->addWidget(estimate);
-    retentionEditor->changed=[this]{clearPreview();setState();};
-    connect(retention,&QPushButton::toggled,this,[this](bool on){
-        if(on){
-            try{retentionEditor->begin(hardware->text());}
-            catch(const Failure &e){message(e.text,true);retention->setChecked(false);return;}
-        }
-        clearPreview();retention->setText(on?"取消过滤编辑":"编辑过滤");
-        retentionEditor->setVisible(on);setState();
-    });
-    connect(retentionEditor->apply,&QPushButton::clicked,this,[this]{
-        try{hardware->setText(retentionEditor->draft());retention->setChecked(false);}
-        catch(const Failure &e){message(e.text,true);}
-    });
-    connect(hardware,&QLineEdit::textChanged,this,[this]{clearPreview();setState();});
-    connect(simulate,&QPushButton::clicked,this,[this]{
-        if(busy || !success || !session || previewCancel)return;
-        try{
-            auto pol=CapturePolicy::fromJson(retention->isChecked()?retentionEditor->draft():hardware->text());
-            auto src=session;auto info=stats;
-            auto cancel=std::make_shared<std::atomic<bool>>(false);
-            previewCancel=cancel;
-            auto watcher=new QFutureWatcher<QJsonObject>(this);
-            connect(watcher,&QFutureWatcher<QJsonObject>::finished,this,[this,watcher,cancel]{
-                watcher->deleteLater();
-                if(*cancel)return;
-                estimate->setText(previewText(watcher->result()));
-                previewCancel.reset();setState();
-            });
-            estimate->setText("正在逐页预演…");estimate->show();simulate->setEnabled(false);
-            watcher->setFuture(QtConcurrent::run([src,pol,info,cancel]{
-                try{return previewPolicy(*src,info,pol,cancel.get());}
-                catch(const Failure &e){return QJsonObject{{"error",e.text}};}
-                catch(...){return QJsonObject{{"error","预演失败，请检查文件"}};}
-            }));
-        }catch(const Failure &e){message(e.text,true);}
-    });
-    edit->setCheckable(true);bankBar->addWidget(edit);editor->hide();body->addWidget(editor);
-    editor->commit=[this](QString json){hardware->setText(json);edit->setChecked(false);};
-    connect(edit,&QPushButton::toggled,this,[this](bool editing){
-        if(editing){
-            try{editor->begin(hardware->text());}
-            catch(const Failure &e){message(e.text,true);edit->setChecked(false);return;}
-        }
-        edit->setText(editing?"取消编辑":"编辑事件");
-        editor->setVisible(editing);setState();
-    });
-    auto preview=[=]{
-        int preset=presets->findData(hardware->text());
-        presets->setCurrentIndex(preset<0?presets->count()-1:preset);
-        try{
-            auto policy=CapturePolicy::fromJson(hardware->text());
-            policy.setFullSpeed(speed->currentIndex()==1);
-            QStringList effects;
-            if(policy.triggers())effects<<"触发";
-            if(policy.buffered())effects<<"预触发窗口";
-            if(policy.statisticsOnly())effects<<"仅统计";
-            if(policy.slices())effects<<"截短";
-            if(policy.foldsSof())effects<<"SOF";
-            if(policy.foldsLpm())effects<<"LPM";
-            if(policy.summaryMs())effects<<QString("轮询汇总 %1 ms").arg(policy.summaryMs());
-            else if(policy.packsNak())effects<<"NAK 无损";
-            effect->setText(effects.isEmpty()?"完整保留":effects.join(" + "));
-            effect->setStyleSheet(policy.slices()?"color:#aa5200":"color:#16716b");
-            effect->setToolTip({});
-        }catch(const Failure &e){effect->setToolTip(e.text);effect->setText("策略无效");effect->setStyleSheet("color:#be3041");}
-    };
-    connect(speed,QOverload<int>::of(&QComboBox::currentIndexChanged),this,preview);
-    connect(hardware,&QLineEdit::textChanged,this,preview);preview();
-    connect(mode,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[=](int i){
-        clearPreview();bankRow->setVisible(i==1);setState();
+    policySummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    policySummary->setWordWrap(true);
+    bankBar->addWidget(policyButton);bankBar->addWidget(policySummary,1);
+    connect(policyButton,&QPushButton::clicked,this,[this]{beginPolicy(currentDraft());});
+    trafficView->panel->trigger=[this](u64 packet){editSetup(packet);};
+    policyEditor->commit=[this](const QString &s){applyPolicy(s);};
+    connect(policyEditor->cancel,&QPushButton::clicked,this,&Scope::closePolicy);
+    policyEditor->setup->locate=[this](u64 seq){previewPolicyPacket(seq);};
+    connect(backToPolicy,&QPushButton::clicked,this,&Scope::returnToPolicy);
+    body->addWidget(backToPolicy);backToPolicy->hide();
+    body->addWidget(policyEditor,1);policyEditor->hide();
+    body->addWidget(workspace,1);
+    auto work=new QVBoxLayout(workspace);work->setContentsMargins(0,0,0,0);work->setSpacing(9);
+    connect(speed,qOverload<int>(&QComboBox::currentIndexChanged),this,&Scope::describePolicy);
+    connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index){
+        // A first RAW shortcut starts with no implicit compression. Once selected,
+        // the FILTER policy survives mode changes and is shared by all shortcuts.
+        if(index==1 && hardware.isEmpty())hardware=policyEditor->presets->itemData(0).toString();
+        clearPreview();describePolicy();setState();
     });
     statView->setCheckable(true);statView->hide();tools->addWidget(statView);
     jumpTrigger->hide();
@@ -298,14 +230,14 @@ void Scope::layoutUi(){
     connect(jumpTrigger,&QPushButton::clicked,this,[this]{reveal(stats.triggerSeq);});
     tools->addWidget(jumpTrigger);
     open->setShortcut(QKeySequence::Open);save->setShortcut(QKeySequence("Ctrl+E"));
-    auto met=bar(body,"metrics",18,10);
+    auto met=bar(work,"metrics",18,10);
     auto metric=[=](QString label,QLabel *v){
         auto m=new QVBoxLayout;m->setSpacing(3);m->addWidget(text(label,"hint"));m->addWidget(v);
         met->addLayout(m);met->addSpacing(19);
     };
     metric("总包数",total);metric("归档包",kept);metric("硬件汇总",folded);metric("已知丢包",lost);metric("异常包",err);
     met->addSpacing(12);met->addWidget(text("页内分布","hint"));met->addWidget(graph,1);
-    auto filters=bar(body,"filter",12,9);
+    auto filters=bar(work,"filter",12,9);
     pid->addItem("全部 PID");for(int i=0;i<PidCount;i++)pid->addItem(pidName(i));
     addr->addItem("地址");for(int i=0;i<=127;i++)addr->addItem(QString::number(i));
     ep->addItem("端点");for(int i=0;i<=15;i++)ep->addItem(QString::number(i));
@@ -343,13 +275,13 @@ void Scope::layoutUi(){
         if(busy || editing() || row<0)return;
         const auto packet=model.row(row);
         QMenu menu(this);
-        auto generate=menu.addAction("从此 DATA 包生成硬件触发规则…");
-        generate->setEnabled(packet.data() && !packet.bad() && !packet.inferred &&
-                             (packet.token==In || packet.token==Out || packet.isSetup()));
-        if(menu.exec(table->viewport()->mapToGlobal(point))!=generate || busy || editing())return;
-        mode->setCurrentIndex(1);retention->setChecked(true);
-        if(!retention->isChecked())return;
-        try{retentionEditor->addTrigger(packet);}
+        bool setup=packet.pid==Setup || (packet.data() && packet.token==Setup);
+        if(!setup && !(packet.data() && !packet.bad() && !packet.inferred &&
+                     (packet.token==In || packet.token==Out)))return;
+        menu.addAction(setup?"按 SETUP 字段触发…":"从此 DATA 包生成硬件触发规则…");
+        if(!menu.exec(table->viewport()->mapToGlobal(point)) || busy || editing())return;
+        if(setup){editSetup(packet.seq);return;}
+        try{auto d=currentDraft();d.addData(packet);beginPolicy(d);}
         catch(const Failure &e){message(e.text,true);}
     });
     table->setModel(&model);table->setShowGrid(false);table->setAlternatingRowColors(true);
@@ -384,20 +316,21 @@ void Scope::layoutUi(){
     panel->addWidget(inspector,1);
     split->addWidget(left);split->addWidget(right);split->setSizes({1020,365});
     split->setStretchFactor(0,1);split->setStretchFactor(1,0);
-    body->addWidget(split,1);body->addWidget(streams,1);streams->hide();
+    work->addWidget(split,1);work->addWidget(streams,1);streams->hide();
     auto filterBar=filters->parentWidget();
-    body->addWidget(statTable,1);statTable->hide();
+    work->addWidget(statTable,1);statTable->hide();
     statTable->setColumnCount(16);
     statTable->setHorizontalHeaderLabels({"快照 ms","设备 / 端点","包数","载荷 B","DATA","NAK","STALL","RX 错误",
         "最短 ticks","最长 ticks","长度分布","间隔分布","周期微帧","疑似重试","Toggle 异常","估计缺期"});
     statTable->setEditTriggers(QAbstractItemView::NoEditTriggers);statTable->setAlternatingRowColors(true);
     statTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     statTable->setToolTip("最近 256 行。长度分箱上界为 0、8、64、192、512 B。间隔分箱上界为 7499、7500、7501、15000、60000 ticks。最后一箱包含更大的值。");
-    body->addWidget(busView,1);busView->hide();
-    body->addWidget(trafficView,1);trafficView->hide();
+    work->addWidget(busView,1);busView->hide();
+    work->addWidget(trafficView,1);trafficView->hide();
     trafficView->locate=[this](u64 seq){reveal(seq);};
     auto switchView=[=]{
         const bool protocol=trafficToggle->isChecked();
+        met->parentWidget()->setVisible(!protocol);
         trafficView->setVisible(protocol);
         trafficToggle->setText(protocol?"返回数据包":"协议分析");
         const bool bus=busToggle->isChecked();
@@ -435,8 +368,8 @@ void Scope::layoutUi(){
 void Scope::bindAgent(){
     ScopeControls c;
     c.start=go;c.stop=stop;c.open=open;c.reset=reset;c.previous=prev;c.next=next;
-    c.speed=speed;c.mode=mode;c.presets=presets;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
-    c.filter=expr;c.hardware=hardware;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
+    c.speed=speed;c.mode=mode;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
+    c.filter=expr;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
     c.hideNak=hideNak;
     c.packets=table;c.details=details;c.bytes=dump;c.matchLabel=matches;
     c.toggle=agentToggle;c.banner=actionText;c.report=report;
@@ -449,6 +382,48 @@ void Scope::bindAgent(){
     c.relatedMode=[this]{return trafficView->relatedMode();};
     c.protocolGrid=trafficView->table();c.protocolBack=trafficView->all;
     c.related=trafficView->related;c.protocolSearching=[this]{return trafficView->searching();};
+    c.control.setup=trafficView->panel->setup;
+    c.control.save=trafficView->panel->save;
+    c.control.selected=[this]{
+        const auto &d=trafficView->panel->selection();
+        return trafficToggle->isChecked() && d?d->json():QJsonObject{};
+    };
+    c.control.select=[this](u64 seq){
+        trafficToggle->setChecked(true);
+        trafficView->selectControl(seq);
+    };
+    c.control.locate=[this](u64 seq){reveal(seq);};
+    c.control.trigger=[this](const QString &arg){
+        bool valid=false;
+        auto seq=arg.toULongLong(&valid);
+        auto d=currentDraft();
+        if(valid && seq && arg.size()<16 && !arg.startsWith('-'))d.setSetup({setupRecord(seq).fields});
+        else d.setSetup(control::Pattern::parse(arg));
+        return d.json(speed->currentIndex()==1);
+    };
+    c.control.apply=[this](const QString &text){applyPolicy(text);};
+    c.control.preview=[this](const QString &arg){
+        auto report=traffic?traffic->latest():TrafficSnapshot{};
+        require(bool(report),"协议索引不可用");
+        control::Pattern p;
+        if(arg.isEmpty()){
+            auto d=currentDraft();
+            require(d.source==policy::Source::Setup,"请提供 8 字节模式或先设置 SETUP 触发条件");
+            p=d.pattern;
+        }else p=control::Pattern::parse(arg);
+        auto hits=control::matches(*report,p);
+        QJsonArray rows;
+        for(auto n:hits.mid(0,512))rows.append(double(n));
+        return QJsonObject{{"pattern",p.text()},{"address",p.address},{"count",hits.size()},{"data0",rows}};
+    };
+    c.control.showPreview=[this](const QJsonObject &result){
+        setupPreview=result;
+        message(QString("SETUP   %1   ·   匹配 %2 笔").arg(result["pattern"].toString()).arg(result["count"].toInt()));
+    };
+    c.control.saveImage=[this](const QString &file){
+        const auto &detail=trafficView->panel->selection();
+        require(bool(detail),"请选择控制传输");exportEvidence(*detail,current,file);
+    };
     c.trafficSeq=[this]{return trafficView->selected();};
     c.streams=isoToggle;c.stream=streams->choose;c.warnings=streams->warnings;
     c.profile=streams->profile;
@@ -462,8 +437,21 @@ void Scope::bindAgent(){
     c.streamCandidates=[this]{
         return success && streamData?streamData->survey.json():QJsonArray{};
     };
-    c.retention=retention;c.applyRetention=retentionEditor->apply;c.preview=simulate;c.estimate=estimate;
-    c.editor=edit;c.event=editor->eventBox;c.applyEvent=editor->apply;c.stats=statView;c.bus=busToggle;
+    c.policy.back=backToPolicy;
+    c.policy.open=policyButton;c.policy.apply=policyEditor->apply;c.policy.cancel=policyEditor->cancel;
+    c.policy.presets=policyEditor->presets;c.policy.kind=policyEditor->kind;c.policy.event=policyEditor->events->eventBox;
+    c.policy.preview=policyEditor->management->preview;c.policy.estimate=policyEditor->management->estimate;
+    for(int i=0;i<=PolicyEditor::Manage;++i)c.policy.tabs.append(policyEditor->tab(i));
+    c.policy.page=[this]{return editing()?policyEditor->page():-1;};
+    c.policy.hardware=[this]{return hardware;};
+    c.policy.previewResult=[this]{return policyEditor->management->result();};
+    c.policy.draft=[this]{return policyEditor->draftJson();};
+    c.policy.draftError=[this]{return policyEditor->draftError();};
+    c.policy.preset=[this]{return hardware.isEmpty()?QString():policyEditor->presetId(hardware);};
+    c.policy.submit=[this](const QString &value){
+        try{applyPolicy(value);}catch(const Failure &e){throw e.text;}
+    };
+    c.stats=statView;c.bus=busToggle;
     c.trigger=jumpTrigger;c.events=streams->table;c.locate=streams->jump;c.metric=streams->metric;
     c.session=[this]{return sessionStatus();};
     c.load=[this](const QString &file){load(file);};
@@ -474,7 +462,7 @@ void Scope::bindAgent(){
 
 QJsonObject Scope::sessionStatus() const {
     QJsonObject j{
-        {"state",state->text()},{"busy",busy},{"ok",success},{"valid",!invalid},
+        {"setupPreview",setupPreview},{"state",state->text()},{"busy",busy},{"ok",success},{"valid",!invalid},
         {"file",current},{"replayError",replayError},{"streamProfile",streamProfile},{"streamConfig",streamConfig},
         {"page",currentPage+1},{"pages",pageCount},{"filterPending",filterTimer.isActive()},
         {"live",busy && session && activeSession()->job.ms>0},{"receiving",busy && session && activeSession()->receiving.load()},
@@ -570,14 +558,13 @@ void Scope::refreshDevice(){
     go->setEnabled(status==Status::Ready && !editing());
 }
 void Scope::setState(){
-    transaction->setEnabled(!busy && success);
     const bool ready=!busy && !editing();
-    retention->setEnabled(!busy && !edit->isChecked());
-    simulate->setEnabled(!busy && success && stats.version==1 && !edit->isChecked() && !previewCancel);
-    edit->setEnabled(!busy && !retention->isChecked());editor->setEnabled(!busy);
-    open->setEnabled(ready);folder->setEnabled(!busy);
-    mode->setEnabled(ready);speed->setEnabled(ready);duration->setEnabled(!busy);stop->setEnabled(busy);
-    presets->setEnabled(ready);hardware->setEnabled(ready);
+    transaction->setEnabled(ready && success);
+    bankRow->setVisible(mode->currentIndex()==1 && !editing());
+    policyButton->setEnabled(ready);
+    for(auto b:{trafficToggle,busToggle,isoToggle,statView,jumpTrigger})b->setEnabled(!editing());
+    open->setEnabled(ready);folder->setEnabled(ready);
+    mode->setEnabled(ready);speed->setEnabled(ready);duration->setEnabled(ready);stop->setEnabled(busy);
     statView->setVisible(!busy && success && stats.statsRows);
     if(busy)go->setEnabled(false);else refreshDevice();
     prev->setEnabled(!busy && success && currentPage>0);
@@ -585,7 +572,7 @@ void Scope::setState(){
     page->setText(QString("第 %1 页").arg(currentPage+1)+(pageCount?" / "+QString::number(pageCount):""));
     jumpTrigger->setVisible(!busy && success && stats.triggerRule && stats.triggerSeq);
     if(stats.triggerRule)jumpTrigger->setText(QString(stats.watchCause?"定位触发 S%1":"定位触发 R%1").arg(stats.triggerRule));
-    save->setEnabled(!busy && success && !invalid && model.rowCount());
+    save->setEnabled(!busy && !editing() && success && !invalid && model.rowCount());
 }
 void Scope::message(QString s,bool error){
     if(!invalid || error){
@@ -595,14 +582,14 @@ void Scope::message(QString s,bool error){
     if(!error)lastInfo=s;
 }
 void Scope::start(){
-    if(busy)return;
+    if(busy || editing())return;
     if(!QDir().mkpath(dir)){message("无法创建归档目录，请重新选择保存位置",true);return;}
     int i=mode->currentIndex();
     auto name=QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+"-"+speed->currentData().toString()+(i?"-filter.uba":"-raw.uba");
     Job j{QDir(dir).filePath(name),duration->value()*1000};
     try{
-        if(i==1)j.policy=CapturePolicy::fromJson(hardware->text());
-        j.policy.setFullSpeed(speed->currentIndex()==1);
+        if(i==1)j.policy=policy::compile(hardware,speed->currentIndex()==1);
+        else j.policy.setFullSpeed(speed->currentIndex()==1);
     }catch(const Failure &e){message(e.text,true);return;}
     launch(j);
 }
@@ -749,7 +736,7 @@ void Scope::refilter(){
     }
     expr->setProperty("invalid",invalid);
     expr->style()->unpolish(expr);expr->style()->polish(expr);
-    save->setEnabled(!busy && success && !invalid && model.rowCount());
+    save->setEnabled(!busy && !editing() && success && !invalid && model.rowCount());
 }
 void Scope::select(int row){
     if(row<0 || row>=model.rowCount())return;
@@ -815,6 +802,79 @@ void Scope::showStats(){
 }
 
 
+policy::Draft Scope::currentDraft()const{
+    require(!busy && !editing(),"请先完成当前采集或策略编辑");
+    return hardware.isEmpty()?policy::Draft{}:policy::Draft::parse(hardware);
+}
+control::Record Scope::setupRecord(u64 packet)const{
+    auto snapshot=traffic?traffic->latest():TrafficSnapshot{};
+    require(bool(snapshot),"协议索引不可用");
+    auto record=control::lookup(*snapshot,packet);
+    require(bool(record),"缺少完整的 EP0 SETUP 与关联 8 字节 DATA0，请检查端点、丢包或校验异常");
+    return *record;
+}
+void Scope::editSetup(u64 packet){
+    try{
+        auto draft=currentDraft();
+        auto record=setupRecord(packet);
+        draft.setSetup({record.fields});beginPolicy(draft,record);
+    }catch(const Failure &e){message(e.text,true);}
+}
+void Scope::beginPolicy(const policy::Draft &d,std::optional<control::Record> packet){
+    policyEditor->begin(d,speed->currentIndex()==1,traffic?traffic->latest():TrafficSnapshot{},
+                        success?session:nullptr,stats,packet);
+    drafting=true;workspace->hide();policyEditor->show();setState();
+}
+void Scope::previewPolicyPacket(u64 seq){
+    if(!editing() || bookmark || !success || !session)return;
+    if(filterTimer.isActive())refilter();
+    QPushButton *view=nullptr;
+    for(auto b:{trafficToggle,isoToggle,busToggle,statView})if(b->isChecked())view=b;
+    bookmark=PacketBookmark{model.filter,expr->text(),pid->currentIndex(),addr->currentIndex(),
+        ep->currentIndex(),currentPage,table->currentIndex().row(),table->horizontalScrollBar()->value(),
+        table->verticalScrollBar()->value(),hide->isChecked(),hideNak->isChecked(),onlyBad->isChecked(),
+        follow->isChecked(),view};
+    policyEditor->hide();workspace->show();backToPolicy->show();
+    reveal(seq);
+}
+void Scope::returnToPolicy(){
+    if(!bookmark)return;
+    const auto saved=std::move(*bookmark);
+    bookmark.reset();
+    if(saved.page!=currentPage)changePage(saved.page-currentPage);
+    expr->setText(saved.expression);
+    pid->setCurrentIndex(saved.pid);addr->setCurrentIndex(saved.address);ep->setCurrentIndex(saved.endpoint);
+    hide->setChecked(saved.hideSof);hideNak->setChecked(saved.hideNak);
+    onlyBad->setChecked(saved.errors);follow->setChecked(saved.follow);
+    // Invalid expressions leave the last valid filter in effect.
+    model.filter=saved.applied;
+    refilter();
+    if(invalid){model.rebuild();updateTable(true);}
+    if(saved.page==currentPage){
+        select(saved.row);
+        table->horizontalScrollBar()->setValue(saved.scrollX);
+        table->verticalScrollBar()->setValue(saved.scrollY);
+    }
+    if(saved.view)saved.view->setChecked(true);
+    workspace->hide();backToPolicy->hide();policyEditor->show();
+}
+void Scope::closePolicy(){
+    drafting=false;policyEditor->hide();policyEditor->release();
+    backToPolicy->hide();workspace->show();setState();
+}
+void Scope::applyPolicy(const QString &json){
+    policy::compile(json,speed->currentIndex()==1);
+    hardware=json;clearPreview();mode->setCurrentIndex(1);describePolicy();
+    if(editing())closePolicy();
+}
+void Scope::describePolicy(){
+    if(hardware.isEmpty())return;
+    try{
+        auto p=policy::compile(hardware,speed->currentIndex()==1);
+        policySummary->setText(policy::Draft::parse(hardware).summary());
+        policySummary->setStyleSheet(p.slices()?"color:#aa5200":"color:#16716b");
+    }catch(const Failure &e){policySummary->setText(e.text);policySummary->setStyleSheet("color:#be3041");}
+}
 void Scope::showDetails(){
     int i=table->currentIndex().row();
     bool valid=i>=0 && i<model.rowCount();
@@ -849,7 +909,13 @@ void Scope::showDetails(){
     }else if(n==3 && (p.tokenPid()||p.pid==Sof || p.pid==Lpm || p.pid==Ext))
         field("CRC5","0x"+hex(quint8(b[2])>>3,2));
     if(p.isSetup()){
-        field("控制请求",p.request());
+        QString name=p.request();
+        if(!busy && traffic){
+            try{
+                if(auto s=traffic->latest())if(auto x=control::lookup(*s,p.seq))name=x->diagnosis.name();
+            }catch(const Failure &e){message(e.text,true);}
+        }
+        field("控制请求",name);
         field("bmRequestType","0x"+hex(quint8(b[1]),2)+(b[1]&128?"   IN":"   OUT"));
         field("bRequest","0x"+hex(quint8(b[2]),2));
         field("wValue","0x"+hex(qFromLittleEndian<quint16>(b+3),4));

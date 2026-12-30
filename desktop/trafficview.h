@@ -1,5 +1,6 @@
 #pragma once
 #include "traffic.h"
+#include "control/panel.h"
 #include "timeplot.h"
 #include <QtWidgets>
 #include <functional>
@@ -54,7 +55,10 @@ class TrafficView final : public QWidget {
     void describe(uba::u64 index);
     void navigate(int tab,uba::u64 index);
     void follow();
-    void showEvent(QShowEvent *e) override{QWidget::showEvent(e);restart();}
+    void showEvent(QShowEvent *e) override{
+        QWidget::showEvent(e);
+        if(!ready || (!pages && !results))restart();
+    }
     void hideEvent(QHideEvent *e) override{stopQuery();QWidget::hideEvent(e);}
 public:
     QLineEdit *search=new QLineEdit;
@@ -70,6 +74,8 @@ public:
     ~TrafficView()override{stopQuery();}
     void display(uba::TrafficSnapshot snapshot,bool done,uba::iso::Snapshot streams={},
                  std::shared_ptr<const uba::Session> session={});
+    scopeui::ControlPanel *panel=new scopeui::ControlPanel;
+    void selectControl(uba::u64 packet);
     void fromPacket(uba::u64 seq);
     bool searching()const{return debounce.isActive() || bool(cancelled) || plot->loading();}
     uba::u64 plotSpan()const{return plot->span();}

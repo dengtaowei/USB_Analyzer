@@ -48,8 +48,8 @@ usb_offline {
     SOURCES += transport/usb/offline.cpp
 }
 msvc:QMAKE_CXXFLAGS += /utf-8
-HEADERS += busview.h watcheditor.h
-SOURCES += busview.cpp watcheditor.cpp
+HEADERS += busview.h policy/watcheditor.h
+SOURCES += busview.cpp policy/watcheditor.cpp
 HEADERS += uba_contract.h metadata.h analysisworker.h services.h
 SOURCES += metadata.cpp analysisworker.cpp services.cpp
 HEADERS += controlpipe.h traffic.h bot.h
@@ -63,5 +63,17 @@ SOURCES += protocolquery.cpp protocolbrowse.cpp
 HEADERS += timeplot.h
 SOURCES += timeplot.cpp
 
-HEADERS += preview.h retentioneditor.h
-SOURCES += preview.cpp retentioneditor.cpp
+HEADERS += preview.h policy/retentioneditor.h
+SOURCES += preview.cpp policy/retentioneditor.cpp
+include(control/core.pri)
+HEADERS += control/editor.h control/evidence.h control/panel.h
+SOURCES += control/editor.cpp control/evidence.cpp control/panel.cpp
+HEADERS += control/compare.h
+SOURCES += control/compare.cpp
+HEADERS += agent/controlactions.h
+SOURCES += agent/controlactions.cpp
+
+HEADERS += policy/draft.h policy/policyeditor.h policy/management.h
+SOURCES += policy/draft.cpp policy/policyeditor.cpp policy/management.cpp
+HEADERS += agent/policyactions.h
+SOURCES += agent/policyactions.cpp

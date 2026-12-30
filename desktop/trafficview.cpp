@@ -56,7 +56,12 @@ TrafficView::TrafficView(){
     cursor->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     toolbar->addWidget(fit);toolbar->addWidget(zoom);toolbar->addWidget(help);toolbar->addWidget(cursor,1);
     layout->addLayout(toolbar);layout->addWidget(plot,1);split->addWidget(chart);
-    split->addWidget(grid);split->setChildrenCollapsible(false);split->setSizes({320,235});
+    split->addWidget(grid);split->addWidget(panel);
+    split->setChildrenCollapsible(false);split->setSizes({260,240,290});
+    panel->locate=[this](u64 seq){if(locate)locate(seq);};
+    panel->select=[this](u64 seq){
+        try{selectControl(seq);}catch(const Failure &e){total->setText(e.text);}
+    };
     timing->setCheckable(true);
     connect(timing,&QPushButton::toggled,this,[this]{syncChart();});
     connect(zoom,&QPushButton::clicked,plot,&TimePlot::focus);
@@ -146,6 +151,9 @@ void TrafficView::buttons(){
     related->setEnabled(ready && mode()!=2 && selectedRow && (row.owner || run || packet));
     zoom->setEnabled(selectedRow && row.timed());
     plot->highlight(row);
+    if(ready && mode()!=2 && row.kind==EventKind::Control)
+        panel->display(report,row.first,archive?archive->job.path:QString());
+    else panel->display({},0,{});
     prev->setEnabled(page->value()>1);next->setEnabled(page->value()<page->maximum());
 }
 void TrafficView::display(TrafficSnapshot snapshot,bool complete,iso::Snapshot streams,
@@ -156,6 +164,7 @@ void TrafficView::display(TrafficSnapshot snapshot,bool complete,iso::Snapshot s
     if((cancelled || debounce.isActive()) && !complete && snapshot && report)return;
     ready=complete;
     if(snapshot==report && report && !complete){buttons();return;}
+    if(snapshot!=report){pages.reset();results.reset();}
     report=std::move(snapshot);
     if(!report){
         cursor->clear();
@@ -284,6 +293,15 @@ void TrafficView::navigate(int tab,u64 index){
         turn(int(index/PageSize)+1);render(int(index%PageSize));
     }
 }
+void TrafficView::selectControl(u64 seq){
+    require(ready && report,"请先打开归档并等待分析完成");
+    const auto row=control::lookup(*report,seq);
+    require(bool(row),"请输入 EP0 SETUP 或关联 DATA0 的包号");
+    const auto index=report->transferAt(row->first);
+    require(index>=0,"未找到控制传输");
+    parentRow.reset();navigate(0,report->endpoints.size()+u64(index));
+    panel->expand();
+}
 void TrafficView::fromPacket(u64 seq){
     if(!report || !ready)return;
     try{
@@ -403,6 +421,8 @@ void TrafficView::context(QPoint pos){
     auto offer=[&](QString q){
         menu.addAction(QString(q).replace("&","&&"),this,[this,q]{applyQuery(q);});
     };
+    if(row.kind==EventKind::Control && ready)
+        menu.addAction("按 SETUP 字段触发…",panel->setup,&QPushButton::click);
     menu.addSection("全局查询");
     if(row.address>=0)offer("addr == "+QString::number(row.address));
     if(row.address>=0 && row.endpoint>=0)offer(QString("addr == %1 && ep == %2").arg(row.address).arg(row.endpoint&15)+

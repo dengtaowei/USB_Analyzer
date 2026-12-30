@@ -1,3 +1,4 @@
+#include "control/hid.h"
 #include "descriptors.h"
 #include <QtEndian>
 #include <QJsonArray>
@@ -172,6 +173,12 @@ DescriptorNode DeviceDescriptors::tree()const{
         if(type==0x22){
             top.label+=QString(" · IF%1 · Alt %2").arg(r.index).arg(r.alt);
             top.value=QString("%1 B").arg(b.size());
+            const auto layout=control::HidLayout::parse(b);
+            if(!layout.error.isEmpty())top.children.append({"解析提示",layout.error,r.packet(0),{}});
+            for(auto it=layout.reports.cbegin();it!=layout.reports.cend();++it){
+                top.children.append({control::HidLayout::label(it.key()),
+                    QString("%1 bit · %2 B（含填充及 ID）").arg(it->bits).arg(it->bytes(it.key()&255)),r.packet(it->offset),{}});
+            }
             for(int off=0;off<b.size();off+=32)
                 top.children.append({"+"+QString::number(off),raw(b.mid(off,32)),r.packet(off),{}});
         }else if(b.size()<2 || byte(b,1)!=type || byte(b,0)<2 || byte(b,0)>b.size()){

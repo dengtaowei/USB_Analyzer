@@ -1,3 +1,4 @@
+#include "control/context.h"
 #include "protocol.h"
 #include "uba_contract.h"
 #include "metadata.h"
@@ -22,12 +23,7 @@ QString Packet::status() const {
 }
 QString Packet::request() const {
     if (!isSetup()) return {};
-    static const char* names[]={"GET_STATUS","CLEAR_FEATURE","","SET_FEATURE","","SET_ADDRESS",
-        "GET_DESCRIPTOR","SET_DESCRIPTOR","GET_CONFIGURATION","SET_CONFIGURATION",
-        "GET_INTERFACE","SET_INTERFACE","SYNCH_FRAME"};
-    int req=byte(raw[2]);
-    if (!(raw[1]&0x60) && req<13 && *names[req]) return names[req];
-    return QString("REQUEST 0x%1").arg(hex(req,2));
+    return control::requestCode(control::Fields::decode(raw.mid(1,8)));
 }
 QString Packet::summary() const {
     if(triggerRule) return QString("硬件触发 · 规则 %1 · %2").arg(triggerRule).arg(pidName(pid));

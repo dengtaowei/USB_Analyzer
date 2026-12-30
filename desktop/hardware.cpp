@@ -14,11 +14,11 @@ void CapturePolicy::setFullSpeed(bool enabled){
     fs=enabled;
 }
 namespace {
-u32 number(QJsonObject &obj,const QString &key,u32 fallback,u32 hi){
+u32 number(QJsonObject &obj,const QString &key,u32 fallback,u32 hi,u32 lo=0){
     auto x=obj.take(key);
     if(x.isUndefined())return fallback;
     double v=x.toDouble(-1);
-    require(v>=0 && v<=hi && std::floor(v)==v,QString("%1 应为 0 至 %2 的整数").arg(key).arg(hi));
+    require(v>=lo && v<=hi && std::floor(v)==v,QString("%1 应为 %2 至 %3 的整数").arg(key).arg(lo).arg(hi));
     return u32(v);
 }
 bool boolean(QJsonObject &o,const QString &key){
@@ -66,10 +66,11 @@ bool encodeStep(QJsonObject s,int i,int count,u32 opts,char *dst){
         require(!(key&0xffff00),"总线事件无端点");
     if(boolean(s,"consecutive"))key|=1u<<29;
     if(choice(s,"combine",{"all","any"},0))key|=1u<<30;
-    u32 times=number(s,"times",1,65535),dest=number(s,"next",i<count?i+1:1,count);
-    u32 fail=number(s,"timeout_next",1,count);
-    require(times && dest && fail,"计数和状态号从 1 开始");
+    u32 times=number(s,"times",1,65535,1),dest=number(s,"next",i<count?i+1:1,count,1);
+    u32 fail=number(s,"timeout_next",1,count,1);
     u32 lo=number(s,"min_payload",0,1024),hi=number(s,"max_payload",1024,1024);
+    require(code!=UBA_EV_SETUP || (lo<=8 && hi>=8),
+            QString("S%1 的 SETUP 载荷固定为 8 B，长度区间必须包含 8。匹配请求长度请设置 wLength").arg(i));
     u32 min=number(s,"min_ticks",0,UINT32_MAX),max=number(s,"max_ticks",0,UINT32_MAX);
     u32 timeout=number(s,"timeout_ticks",0,UINT32_MAX);
     require(lo<=hi && (!max || min<=max) && (!b || timeout) &&
@@ -114,7 +115,8 @@ DataRule parseRule(QJsonObject rule){
         require(n>=0,"无效的 DATA PID");
         pids|=1u<<n;
     }
-    require(ep && pids,"需要非空 endpoints 和 pids 列表");
+    require(ep,"请填写至少一个端点（endpoints），范围为 0 至 15");
+    require(pids,"pids 必须是非空列表，使用默认 PID 请省略此字段");
     auto address=number(rule,"address",0,127);
     auto lo=number(rule,"min_payload",setup?8:action==2?64:0,1024);
     auto hi=number(rule,"max_payload",setup?8:1024,1024);
@@ -181,7 +183,7 @@ CapturePolicy CapturePolicy::fromJson(const QString &json){
         auto g=gpio.toObject();
         int input=choice(g,"input",{"off","rising","falling"},0);
         int output=choice(g,"output",{"off","high","low"},0);
-        u32 width=number(g,"width_ticks",60,UINT32_MAX);
+        u32 width=number(g,"width_ticks",60,UINT32_MAX,1);
         u32 pre=number(obj,"pre_ms",UINT32_MAX,43200000),period=number(obj,"stats_ms",0,43200000);
         require(!period || !p.summaryMs(),"轮询汇总无法恢复统计窗口内每次轮询，请选择无损压缩");
         p.stats=period!=0;p.only=boolean(obj,"stats_only");p.window=pre!=UINT32_MAX;
@@ -195,8 +197,11 @@ CapturePolicy CapturePolicy::fromJson(const QString &json){
             p.monitor=int(addr|ep<<7|u32(dir)<<11);p.period=int(uf);
             opts|=0x80000000u | ((addr|ep<<7|u32(dir)<<11)<<9) | uf<<21;
         }
-        require(g.isEmpty() && width && (!period || period>=10) && !(period && p.window) &&
-                (!p.only || (period && !p.armed)),"检查 GPIO、统计周期与窗口设置");
+        require(g.isEmpty(),"未知 GPIO 字段 "+g.keys().join(", "));
+        require(!period || period>=10,"统计周期 stats_ms 为 0（关闭）或 10 至 43200000 ms");
+        require(!period || !p.window,"预触发窗口（pre_ms）与周期统计（stats_ms）不能同时启用，请选择流式采集或关闭统计");
+        require(!p.only || period,"仅统计模式需要启用统计周期（stats_ms）");
+        require(!p.only || !p.armed,"仅统计模式不能使用 DATA 规则触发");
         require(obj.isEmpty(),"未知硬件字段 "+obj.keys().join(", "));
         p.bank.append(QByteArray(4*UBA_EXT_WORDS,0));
         char *dst=p.bank.data()+4*UBA_FILTER_WORDS;

@@ -37,13 +37,9 @@ std::optional<Request> ControlPipe::feed(const Packet &p){
     }
     if(p.isSetup() && !p.original && p.tokenSeq && p.seq==p.tokenSeq+1){
         Request r;
-        const auto b=p.raw.constData()+1;
         r.first=p.tokenSeq;r.seq=p.seq;r.tick=p.tick;r.tokenTick=setupTick;
         r.last=p.seq;r.lastTick=p.tick;
-        r.type=quint8(b[0]);r.request=quint8(b[1]);
-        r.value=qFromLittleEndian<quint16>(b+2);
-        r.index=qFromLittleEndian<quint16>(b+4);
-        r.size=qFromLittleEndian<quint16>(b+6);
+        static_cast<control::Fields&>(r)=control::Fields::decode(p.raw.mid(1,8));
         pending[p.addr]=r;data=p;
         return {};
     }

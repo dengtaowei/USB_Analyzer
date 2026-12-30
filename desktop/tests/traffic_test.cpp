@@ -1,3 +1,5 @@
+#include "policy/draft.h"
+#include "hardware.h"
 #include "traffic.h"
 #include "protocolquery.h"
 #include "bot.h"
@@ -40,6 +42,81 @@ struct Feed {
 };
 }
 void trafficTests(){
+    using namespace uba::control;
+    policy::Draft trigger;trigger.setSetup({});
+    trigger.pattern=Pattern::parse("21 09 00 02 00 00 41 00");
+    auto expected=QStringLiteral(R"({"pre_ms":160,"post_ms":180,"steps":[{"event":"setup","endpoint":0,"combine":"all","windows":[{"offset":0,"mask":4294967295,"value":33556769},{"offset":4,"mask":4294967295,"value":4259840}],"actions":["trigger"]}]})");
+    require(CapturePolicy::fromJson(expected).registers()==CapturePolicy::fromJson(trigger.json()).registers(),"Exact EP0 registers");
+    for(int mask=0;mask<256;++mask){
+        trigger.pattern.enabled=mask;trigger.pattern.address=mask%129-1;
+        auto copy=policy::Draft::parse(trigger.json());
+        require(copy.pattern.text()==trigger.pattern.text() && copy.pattern.address==trigger.pattern.address &&
+                copy.json()==trigger.json(),"Byte masks and address round trip");
+    }
+    trigger.pattern=Pattern::parse("A1 02 00 00 ?? 00 01 00");
+    auto copy=policy::Draft::parse(trigger.json());
+    require(copy.pattern.text()=="A1 02 00 00 ?? 00 01 00" && copy.pattern.matches({0xa1,2,0,99,1},17)
+            && !copy.pattern.matches({0xa1,2,0,256,1},17),"Little endian byte wildcard");
+    auto advanced=policy::Draft::parse(expected.replace("all","any"));
+    require(advanced.source==policy::Source::Advanced &&
+            policy::compile(expected,false).registers()==policy::compile(advanced.json(),false).registers(),"Preserve OR policy");
+    {
+        auto d=policy::Draft::parse(R"({"rules":[{"action":"keep","endpoints":[2]}]})");
+        Packet data;data.pid=Data1;data.token=In;data.addr=3;data.ep=4;
+        data.raw=QByteArray::fromHex("4b8006aaff990000");
+        d.addData(data);
+        auto encoded=policy::compile(d.json(),false);
+        require(encoded.rules().size()==2 && encoded.allowsTrigger(2) && !encoded.allowsTrigger(1) &&
+                encoded.rules()[1].value==0xffaa0680 && encoded.rules()[1].mask==0xffffffff,"DATA shortcut priority and prefix");
+        data.raw=QByteArray::fromHex("4b0000");
+        d.addData(data);
+        require(policy::compile(d.json(),false).rules()[2].maxBytes==0,"Zero payload trigger");
+        const auto before=d.json();
+        bool rejected=false;
+        try{d.setSetup({});}catch(const Failure &){rejected=true;}
+        require(rejected && before==d.json(),"No implicit trigger replacement");
+        data.token=Setup;rejected=false;
+        try{d.addData(data);}catch(const Failure &){rejected=true;}
+        require(rejected && before==d.json(),"SETUP must use the field editor");
+    }
+    auto layout=HidLayout::parse(QByteArray::fromHex("a1018501750395039102a4750195019103b48102c0"));
+    require(layout.error.isEmpty() && layout.reports[0x201].bits==10 && layout.reports[0x201].bytes(1)==3 &&
+            layout.reports[0x101].bits==9,"HID constants, rounding, Push/Pop and Report ID");
+    require(!HidLayout::parse(QByteArray::fromHex("a101750895409102")).error.isEmpty(),"Incomplete collection");
+    require(requestCode({0xa1,2},{0,0,3})=="HID_GET_IDLE" && requestCode({0x21,2},{0,0,3})=="REQUEST_0X02"
+            && requestCode({0x21,10},{0,0,255})=="REQUEST_0X0A" && requestCode({0xa1,33},{0,0,2,2})=="CDC_GET_LINE_CODING"
+            && requestCode({0x21,0},{0,0,224,1,3})=="RNDIS_SEND_ENCAPSULATED_COMMAND","Direction, recipient and class");
+    Feed hid;
+    hid.control("8106002200000900",QByteArray::fromHex("a101750895409102c0"));
+    const auto rejectedSetup=hid.seq+1;
+    hid.send(Setup,0,Data0,QByteArray::fromHex("2109000200004100"));
+    hid.send(Out,0,Data1,QByteArray(64,0),Nak);
+    for(int i=0;i<5000;++i)hid.send(Ping,0,-1,{},Nak);
+    hid.send(Ping,0,-1,{},Stall);
+    hid.address=7;hid.control("8008000000000100","x");
+    hid.address=3;
+    auto nextToken=hid.seq+1;
+    hid.send(Setup,0,Data0,QByteArray::fromHex("2109000200004000"));
+    hid.send(Out,0,Data1,QByteArray(64,0));hid.send(In,0,Data1);
+    auto fault=detail(*hid.snapshot(),rejectedSetup+1);
+    require(fault.pingNaks==5000 && fault.outNaks==1 && fault.attempted==64 && fault.row.confirmed==0 &&
+            fault.runs.size()==4 && fault.lastStage==DataStage && fault.lastReply==Stall && fault.row.diagnosis.warning &&
+            fault.row.diagnosis.sources==QVector<u64>{5} && fault.next && fault.next->first==nextToken &&
+            fault.success && fault.success->confirmed==64,"NAK folding, evidence and same-device next transfer");
+    for(int boundary:{1,2}){
+        hid.engine.boundary(hid.seq+1,0,boundary);
+        auto after=hid.seq+1;
+        hid.send(Setup,0,Data0,QByteArray::fromHex("2109000200004100"));
+        hid.send(Out,0,-1,{},Stall);
+        auto previous=detail(*hid.snapshot(),nextToken);
+        require(!previous.next && previous.interrupted && !detail(*hid.snapshot(),after).row.diagnosis.warning,
+                "No next request or descriptor reuse across reset or loss");
+        nextToken=after;
+    }
+    Feed history;
+    for(int i=0;i<270;++i)history.control("8008000000000100","x");
+    auto read=detail(*history.snapshot(),1);
+    require(read.next && read.next->seq==11 && read.row.preview=="x","Control records survive paging");
     auto search=[](const TrafficSnapshot &s,QString text,bool fold=false){
         QVector<Observation> hits;
         query(*s,nullptr,nullptr,{text,fold},[&](const Observation &e){hits<<e;});

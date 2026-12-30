@@ -2,53 +2,12 @@
 #include "controlpipe.h"
 #include "bot.h"
 #include <QtEndian>
-#include <QSet>
+#include "control/context.h"
 
 namespace uba {
 namespace {
-struct Function {
-    int iface=-1,alt=0,cls=0,sub=0,protocol=0;
-    bool storage() const{return cls==8 && sub==6 && protocol==0x50;}
-    QString label() const{
-        auto name=storage()?QString("MSC BOT"):cls==3?QString("HID"):cls==1?QString("Audio"):
-            cls==14?QString("Video"):cls==2 || cls==10?QString("CDC"):"Class 0x"+hex(cls,2);
-        return QString("IF%1.%2 · ").arg(iface).arg(alt)+name;
-    }
-};
-struct Endpoint {
-    Function fn;
-    int id=0,type=0,limit=0;
-    bool tracked() const{return type==2 || (type==3 && limit<=1024);}
-};
-struct Config {
-    QMap<int,Function> functions; // interface * 256 + alternate
-    QVector<Endpoint> endpoints;
-    bool parse(const QByteArray &b){
-        auto p=reinterpret_cast<const unsigned char*>(b.constData());
-        if(b.size()<9 || p[0]!=9 || p[1]!=2 || !p[5] || qFromLittleEndian<quint16>(p+2)!=b.size())return false;
-        Function fn;
-        int left=0;
-        QSet<int> ids,interfaces;
-        for(int i=9;i<b.size();){
-            const auto d=p+i;
-            if(i+2>b.size() || d[0]<2 || i+d[0]>b.size())return false;
-            if(d[1]==4){
-                if(d[0]<9 || left || functions.size()>=256)return false;
-                fn={d[2],d[3],d[5],d[6],d[7]};
-                int key=fn.iface*256+fn.alt;
-                if(functions.contains(key))return false;
-                functions[key]=fn;interfaces.insert(fn.iface);ids.clear();left=d[4];
-            }else if(d[1]==5){
-                if(d[0]<7 || !left || !(d[2]&15) || (d[2]&0x70) || ids.contains(d[2]))return false;
-                const int size=qFromLittleEndian<quint16>(d+4);
-                if(endpoints.size()>=512 || !(size&2047))return false;
-                endpoints.append({fn,d[2],d[3]&3,size});ids.insert(d[2]);--left;
-            }
-            i+=d[0];
-        }
-        return !left && interfaces.size()==p[4];
-    }
-};
+using control::Function;
+using control::Endpoint;
 struct Pipe {
     Endpoint endpoint;
     u64 first=0,last=0,bytes=0,packets=0,naks=0,stalls=0;
@@ -64,15 +23,18 @@ struct Pipe {
     Packet attempt;
 };
 struct Device {
-    QMap<int,Config> configs;
+    control::Context context;
+    u64 identity=0;
+    // Pipe toggle state can only be initialized by a successful SET. A GET
+    // readback supplies diagnostic evidence but does not reset a data pipe.
     int selected=0;
     QMap<int,int> alt;
     QMap<int,Pipe> pipes;
     QMap<int,Bot> bot;
     DeviceDescriptors descriptors;
     Function function(int id) const{
-        auto it=configs.constFind(selected);
-        return it==configs.cend()?Function{}:it->functions.value(id*256+alt.value(id));
+        auto cfg=context.declared(selected);
+        return cfg?cfg->functions.value(id*256+alt.value(id)):Function{};
     }
     void select(int iface=-1){
         if(iface<0){pipes.clear();bot.clear();alt.clear();}
@@ -81,8 +43,8 @@ struct Device {
             for(auto i=pipes.begin();i!=pipes.end();)
                 if(i->endpoint.fn.iface==iface || i->endpoint.fn.iface<0)i=pipes.erase(i);else ++i;
         }
-        auto cfg=configs.constFind(selected);
-        if(cfg==configs.cend())return;
+        auto cfg=context.declared(selected);
+        if(!cfg)return;
         for(auto &ep:cfg->endpoints){
             if((iface<0 || iface==ep.fn.iface) && alt.value(ep.fn.iface)==ep.fn.alt){
                 Pipe pipe;pipe.endpoint=ep;pipe.expected=Data0;
@@ -92,36 +54,6 @@ struct Device {
         }
     }
 };
-QString requestCode(const Request &q,const Function &fn){
-    if((q.type&0x60)==0){
-        switch(q.request){
-        case 0:return "GET_STATUS";
-        case 1:return "CLEAR_FEATURE";
-        case 3:return "SET_FEATURE";
-        case 5:return "SET_ADDRESS";
-        case 6:return "GET_DESCRIPTOR";
-        case 8:return "GET_CONFIGURATION";
-        case 9:return "SET_CONFIGURATION";
-        case 10:return "GET_INTERFACE";
-        case 11:return "SET_INTERFACE";
-        }
-    }
-    if((q.type&0x7f)==0x21){
-        if(fn.storage() && q.type==0x21 && q.request==255)return "BULK_ONLY_RESET";
-        if(fn.storage() && q.type==0xa1 && q.request==254)return "GET_MAX_LUN";
-        if(fn.cls==3){
-            if(q.request==1)return "HID_GET_REPORT";
-            if(q.request==9)return "HID_SET_REPORT";
-            if(q.request==10)return "HID_SET_IDLE";
-        }
-        if(fn.cls==2 && fn.sub==2){
-            if(q.request==32)return "CDC_SET_LINE_CODING";
-            if(q.request==33)return "CDC_GET_LINE_CODING";
-            if(q.request==34)return "CDC_SET_CONTROL_LINE_STATE";
-        }
-    }
-    return "REQUEST_0X"+hex(q.request,2);
-}
 }
 struct Traffic::Impl {
     TrafficReport report;
@@ -172,10 +104,14 @@ struct Traffic::Impl {
             if(iface<0 || i.key()==iface)i->interrupt(addr,last,report);
     }
     void complete(int addr,const Request &q){
-        const auto dev=devices.constFind(addr);
-        const auto fn=dev==devices.cend()?Function{}:dev->function(q.index&255);
-        const auto code=requestCode(q,fn);
-        QString title=code;
+        auto &device=devices[addr];
+        if(!device.identity)device.identity=q.first;
+        const auto fn=device.function(q.index&255);
+        const auto diagnosis=device.context.explain(q);
+        const auto code=diagnosis.code;
+        report.controlIndex.append({q.first,q.last,q.seq,q.tokenTick,qMax(q.tokenTick,q.lastTick)-q.tokenTick,
+            device.identity,report.generation,addr,q,q.status(),q.body.size(),q.body.left(16),diagnosis});
+        QString title=diagnosis.name();
         if(code=="GET_DESCRIPTOR")title+=" 0x"+hex(q.value>>8,2);
         title+=QString(" · value %1 · index %2").arg(hex(q.value,4),hex(q.index,4));
         if(q.completed()){
@@ -195,21 +131,16 @@ struct Traffic::Impl {
     void commit(int addr,const Request &q,const Function &fn,QString &title){
         auto &d=devices[addr];
         int id=q.index&255;
+        d.context.observe(q);
         d.descriptors.observe(addr,token.speed,q,d.selected,d.alt.value(id));
         if(q.type==0x80 && q.request==6 && q.value==0x100 && q.body.size()>=18 &&
            q.body[0]==18 && q.body[1]==1){
             auto b=q.body.constData();
             auto identity=hex(qFromLittleEndian<quint16>(b+8),4)+":"+hex(qFromLittleEndian<quint16>(b+10),4);
             title+=" · "+identity;
-        }else if(q.type==0x80 && q.request==6 && (q.value>>8)==2){
-            Config c;
-            if(c.parse(q.body)){
-                int value=quint8(q.body[5]);
-                if(d.configs.size()<8 || d.configs.contains(value)){
-                    d.configs[value]=c;
-                    title+=QString(" · %1 个端点描述符").arg(c.endpoints.size());
-                }
-            }
+        }else if(q.type==0x80 && q.request==6 && (q.value>>8)==2 && q.body.size()>=9){
+            auto cfg=d.context.declared(quint8(q.body[5]));
+            if(cfg && cfg->bytes==q.body)title+=QString(" · %1 个端点描述符").arg(cfg->endpoints.size());
         }else if(q.type==0 && q.request==9 && !q.size && q.value<256 && !q.index){
             retire(addr,d);d.selected=q.value;d.select();
         }else if(q.type==1 && q.request==11 && !q.size && q.index<256 && q.value<256){
@@ -373,6 +304,7 @@ struct Traffic::Impl {
     }
     void cut(Request::Outcome outcome){
         closeControls(outcome);
+        ++report.generation;
         transaction(nullptr,Transaction::Broken);
         barrier=true;
         for(auto i=devices.begin();i!=devices.end();++i){retire(i.key(),i.value());archive(*i);}

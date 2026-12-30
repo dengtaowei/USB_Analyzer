@@ -20,7 +20,8 @@ $op = switch ($Action) {
     'loadStreams' { 'loadStreams' }
     'setStreams'  { 'setStreams' }
     default {
-        $named = @('audioRange','audioViewport','audioChannel','audioOrigin','audioScale','audioLow','audioGain',
+        $named = @('triggerSource','applyPolicy','watchEvent','controlTransfer','controlStage','nextControl','setupTrigger','previewSetup','exportControl',
+                   'audioRange','audioViewport','audioChannel','audioOrigin','audioScale','audioLow','audioGain',
                    'audioLoop','audioPlay','audioLocate','exportWav','exportGainWav','exportFilledWav')
         if ($Action -in $named) { $named | Where-Object { $_ -eq $Action } }
         else { $Action.ToLowerInvariant() }

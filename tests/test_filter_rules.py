@@ -37,7 +37,10 @@ class FilterRules(unittest.TestCase):
                      Packet(1, 10, token(0x2d, addr=0, ep=0), HS),
                      Packet(2, 42, data(bytes.fromhex("80 06 00 01 00 00 12 00")), HS)]
         self.archive = b"".join(blocks.blocks(Capture(1, 60000000, self.rows, 2)))
-        self.bad = [{"rules":[]}, {"rules":[{}]}, {"rules":[{"action":"drop"}]},
+        self.bad = [{"steps":[dict(event="setup",min_payload=9)]},
+                    {"steps":[dict(event="setup",max_payload=7)]},
+                    {"steps":[dict(event="nak"),dict(event="setup",min_payload=9)]},
+                    {"rules":[]}, {"rules":[{}]}, {"rules":[{"action":"drop"}]},
                     {"rules":[{"action":"slice","endpoints":[0]}]},
                     {"rules":[{"action":"slice","endpoints":[1],"min_payload":63}]},
                     {"rules":[{"action":"keep","direction":"setup","offset":7,"mask":256}]},
@@ -91,7 +94,10 @@ class FilterRules(unittest.TestCase):
         policy = self.root/"policy.json"
         specs = [self.spec, rule_vectors()[0], json.loads(Path("examples/trigger.json").read_text())]
         specs.extend(PRESETS.values())
-        specs.extend([{"stats_ms":10,"monitor":dict(address=127,endpoint=15,direction="in",period_uf=1023)},
+        specs.extend([{"steps":[dict(event="setup",min_payload=8,max_payload=8)]},
+                      {"steps":[dict(event="setup",min_payload=7,max_payload=9)]},
+                      {"steps":[dict(event="data",min_payload=9)]},
+                      {"stats_ms":10,"monitor":dict(address=127,endpoint=15,direction="in",period_uf=1023)},
                       {"steps":[dict(event="gpio",actions=["trigger","mark","pulse"])],
                        "gpio":dict(input="falling",output="low",width_ticks=4294967295)},
                       {"steps":[dict(event="retry",address=7,endpoint=1,direction="in",timeout_ticks=1,

@@ -9,12 +9,12 @@ DIRECTIONS = ["any", "in", "out", "setup", "ping"]
 EXTENSION = struct.Struct("<%dI" % wire.EXT_WORDS)
 
 
-def number(o, k, hi, default=0):
+def number(o, k, hi, default=0, lo=0):
     n = o.pop(k, default)
     if type(n) is float and n.is_integer():
         n = int(n)
-    if type(n) is not int or not 0 <= n <= hi:
-        raise ValueError("invalid " + k)
+    if type(n) is not int or not lo <= n <= hi:
+        raise ValueError(f"{k} must be an integer in {lo}..{hi}")
     return n
 
 
@@ -58,14 +58,14 @@ def step(raw, index, count):
         raise ValueError("specify a known bulk/interrupt endpoint, address and direction")
     key |= flag(s,"consecutive") << 29
     key |= ["all", "any"].index(s.pop("combine","all")) << 30
-    times = number(s,"times",65535,1)
-    dest = number(s,"next",count, index+1 if index<count else 1)
-    fallback = number(s,"timeout_next",count,1)
-    if not times or not dest or not fallback:
-        raise ValueError("counts and step numbers start at 1")
+    times = number(s,"times",65535,1,lo=1)
+    dest = number(s,"next",count, index+1 if index<count else 1,lo=1)
+    fallback = number(s,"timeout_next",count,1,lo=1)
     control = times | (dest-1)<<16 | (fallback-1)<<18 | b<<20
     lo = number(s,"min_payload",1024)
     hi = number(s,"max_payload",1024,1024)
+    if name == "setup" and not lo <= 8 <= hi:
+        raise ValueError(f"S{index} SETUP payload is always 8 bytes, use wLength for the request length")
     interval = number(s,"min_ticks",0xffffffff)
     limit = number(s,"max_ticks",0xffffffff)
     timeout = number(s,"timeout_ticks",0xffffffff)
@@ -112,8 +112,14 @@ def extension(obj):
     period = number(obj,"stats_ms",43200000)
     only = flag(obj,"stats_only")
     flags = (0,1,3)[edge] | (0,4,12)[pulse] | (only<<8)
-    if gpio or not width or (period and period<10) or (only and (not period or pre!=0xffffffff)):
-        raise ValueError("invalid GPIO or statistics options")
+    if gpio or not width:
+        raise ValueError("invalid GPIO options")
+    if period and period < 10:
+        raise ValueError("stats_ms must be 0 or 10..43200000")
+    if period and pre != 0xffffffff:
+        raise ValueError("pre_ms and stats_ms cannot be enabled together")
+    if only and not period:
+        raise ValueError("stats_only requires stats_ms")
     if "monitor" in obj:
         pipe = obj.pop("monitor")
         if not period or type(pipe) != dict:
@@ -154,6 +160,8 @@ def validate(raw, has_trigger):
                 or ((k&31)==wire.EV_GPIO and not opts&1) or ((k&31)==wire.EV_SILENCE and not wait)):
             raise ValueError("invalid watch instruction")
         code = k & 31
+        if code == wire.EV_SETUP and not (n & 2047) <= 8 <= (n >> 11):
+            raise ValueError("SETUP payload range must include 8 bytes")
         if ((k>>30 and not (m and m2)) or (m2 and not m)
                 or (code==wire.EV_SILENCE and (k&224 or c&65535!=1 or low or high))
                 or (code in (wire.EV_TOGGLE,wire.EV_RETRY) and ((k>>21&7) not in (1,2) or k&0x108000!=0x108000 or not k&0xf0000))

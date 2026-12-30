@@ -1,6 +1,6 @@
 # USB Scope · Qt 桌面协议分析仪
 
-**长时间抓包** 可选 FILTER → 智能精简 · 保留控制与数据。点“编辑过滤”配置轮询周期、地址和四条 DATA 规则。也可以从已确认的 DATA 包右键生成硬件触发草稿。打开 RAW 文件后点“RAW 预演”，可检查规则命中数和预计体积。用“协议分析”查看轮询汇总，全局查询可输入 `poll.count >= 100 && ep == 1`。逐次时间测量请选择无损压缩 NAK 或 RAW。详见[过滤与预演](../docs/filter.md)。联调命令 retention on/off、applyRetention、preview 均走可见界面。
+**长时间抓包**　选择 **FILTER → 采集策略**，载入“智能精简 · 保留控制与数据”，检查设置后点“应用策略”。协议分析可搜索轮询汇总，例如 `poll.count >= 100 && ep == 1`。逐次时间测量请选择无损压缩 NAK 或 RAW。详见[过滤与预演](../docs/filter.md)。
 
 
 在数据包视图勾选 **隐藏 NAK 事务**，可同时隐藏 `IN → NAK`、`PING → NAK`、`OUT → DATA → NAK`。成功重试、NYET、STALL、坏包和无法配对的 NAK 仍可查看。该选项只影响列表和按显示导出的 PCAPNG，保留原始归档和分析统计。默认关闭，重置过滤或在 PID 下拉框选择 NAK 会取消勾选。只想排除应答时用 `pid!=NAK`。命令行使用 `--inspect ... --hide-nak`，联调动作是 `nak on` 和 `nak off`。
@@ -31,6 +31,49 @@
 用 **总线事件** 或 Ctrl+B 打开 [BUS1 时间表](../docs/bus-events.md)。选择 FS 或 HS 后，RAW 和 FILTER 都记录线态区间。FILTER 另有 Reset 候选、Suspend、Resume 触发预设，可编辑预触发及触发后时间。高速探测会留下接收盲区。AI 联调的 `bus on` 和 `bus off` 可切换该视图。
 
 Linux 用户请参阅[构建与 USB 权限](#linux)。Windows 64 位版本使用 Qt 5.14.2、C++17 和系统 WinUSB。解压整个文件夹后打开 `UsbScope.exe`，保留同目录的 DLL、qt.conf 和 platforms。桌面程序运行不需要 Python、Wireshark 或 Qt Creator。
+
+## 采集策略
+
+在 **FILTER → 采集策略** 编辑下次采集使用的草稿。载入预设或导入 JSON 会替换整份草稿。切换页面保留尚未应用的修改，切换触发源时只使用当前选中的条件。检查下方摘要后点“应用策略”，回到主窗口手动开始采集。取消会保留原策略和采集模式。
+
+| 页面 | 操作 |
+|---|---|
+| 数据过滤 | 设置 SOF、LPM、轮询压缩，以及 DATA 保留和截短规则。和 DATA 触发共享四行，按行号从上到下首次命中生效 |
+| 触发条件 | 选择不触发、SETUP 字段、DATA 规则、总线事件或高级事件序列。已有其他触发源时，报文快捷操作会提示先切换 |
+| 采集窗口 | 设置触发前后时长、周期统计、端点监视和外部信号。预触发窗口与周期统计互斥 |
+| 策略管理 | 导入、粘贴、复制或导出 JSON。在完整 RAW 归档上预演记录体积及 DATA 规则命中次数，触发窗口裁剪不计入估算 |
+
+AI 联调从主窗口打开策略前先执行 `mode filter`。若已通过 RAW 报文快捷入口进入编辑，可直接切换页面、应用或取消草稿。用 `policy filter`、`policy trigger`、`policy window`、`policy manage` 打开或切换页面。在触发条件页用 `triggerSource` 选择 `none`、`setup`、`data`、`bus`、`advanced`，高级事件的匹配条件页支持 `watchEvent`。管理页用 `preview` 预演，`policyPreview` 返回估算体积、各条规则命中次数及压缩统计。用 `applyPolicy` 提交，或 `policy cancel` 放弃。
+
+状态字段 `policyPage`、`triggerSource` 和 `policyDraft` 描述编辑中的页面、触发源和有效草稿。未编辑时三者为空，草稿无效时 `policyDraft` 为空，`policyError` 返回与界面一致的校验提示。`hardware` 返回最近的 FILTER 策略 JSON。首次在 RAW 中尚未配置策略时，`hardware` 和 `preset` 为空。关闭编辑器后可用 `preset` 或 `hardware` 直接应用预设或 JSON 字符串。
+
+## SETUP 触发和控制传输
+
+1. 打开归档。在 EP0 SETUP 令牌、关联 DATA0 或“协议分析 → 传输”的控制传输行右键，选 **按 SETUP 字段触发**。也可选 **采集策略 → 触发条件 → SETUP 字段**，粘贴 8 个十六进制字节。
+2. 从报文生成的条件默认逐字节匹配，不限定地址。取消勾选可忽略字段，16 位字段还可以单独忽略高、低字节。线上字节采用小端顺序，任意字节显示为 `??`。例如 `21 09 00 02 00 00 41 00` 只匹配长度 65，取消 wLength 后也能匹配 64。预览统计已捕获并成功关联的 SETUP，允许定位到命中 DATA0。设备实际触发还受硬件采集时序影响。
+3. 点击 **应用策略** 后检查主窗口摘要，手动开始采集。取消不改策略。字段编辑器使用单步 EP0 setup、全部匹配、仅触发。预览中点“定位”后用“返回采集策略”继续编辑。返回时保留选中的匹配包，并恢复原来的页面、选中行和显示过滤。RAW 和 FILTER 的报文快捷入口均沿用已保存的保留、压缩和截短规则。首次从 RAW 创建触发且没有已保存策略时，默认不启用压缩。多步、位掩码和取反条件在“高级事件序列”编辑。
+4. 选中控制传输查看判定依据和实际应答。包号可定位，返回协议页保留选中行。尝试字节为数据阶段实际出现的 DATA 载荷总和，含重发。确认字节为成功接收的有效载荷。重试计数为同阶段 NAK 后实际观察到的下一次尝试，包含 PING。末尾 NAK 不自动算一次重试。隐藏 NAK 不改变详情统计，**关联事务** 可追溯原始记录。
+5. **下一笔** 沿同一设备和枚举周期的 EP0 查找，必要时另列后续首笔成功请求。复位、断开或采集缺口会中断关联。**导出 PNG** 需要新文件名。**对比归档** 在独立会话读取第二份归档，按勾选字段或通配字节检索，不限设备地址，两侧可独立选择命中记录。
+
+缺少完整配置时保留原始请求码。捕获到独立 HID 报告描述符时，可以按其类型及 Report ID 检查写入长度，并标明类请求候选。完整配置中没有相应接口、备用设置或报告长度冲突时，优先显示证据限制。设备拒绝、描述符检查和后续请求结果分别陈述。
+
+### 控制传输联调
+
+| 操作 | value 与结果 |
+|---|---|
+| `controlTransfer` | SETUP 令牌或 DATA0 包号字符串。返回 `control`，含 `stages`、`diagnosis`、`sources`、`next`、`nextSuccess` |
+| `controlStage` | `setup`、`data`、`status`、`last` 或 `source`，定位阶段首包、末包或首个依据包 |
+| `nextControl` | 留空选择下一笔，`success` 选择后续首笔成功请求 |
+| `setupTrigger` | 包号字符串或 8 字节模式。应用策略，保持采集停止 |
+| `previewSetup` | 留空预览当前策略，或传 8 字节模式。返回 `setupPreview.count` 和前 512 个匹配的 `data0` 包号 |
+| `exportControl` | 本地新 PNG 文件的绝对路径 |
+
+命令行可用 `--control` 和 `--setup-pattern` 查询同一分析结果。输出文件须为新文件。
+
+```bash
+build/qt-linux/bin/UsbScope --inspect hid.uba --control 1336 \
+  --setup-pattern '21 09 00 02 00 00 ?? ??' --json result.json
+```
 
 ## 时序图与耗时
 
@@ -75,14 +118,14 @@ JSON 的 `query.count` 为结果总行数，`query.rows` 按 `--protocol-page` �
 
 ## 事件与端点统计
 
-选择 FILTER，选择“枚举触发 · 前后窗口”，再点“编辑事件”。可选 1–4 步、地址、端点、方向、掩码窗口、次数、时间与动作。载荷窗口填十六进制，偏移填十进制，时间条件每毫秒 60000 拍。点“应用策略”后才可开始采集。选择“端点统计 · 100 ms”只上传统计。端点监视须指定总线地址、非零端点和方向。统计表显示最近 256 条。详见[事件说明](../docs/watch.md)。
+在 **FILTER → 采集策略** 载入“枚举触发 · 前后窗口”，进入“触发条件 → 高级事件序列”。可选 1–4 步、地址、端点、方向、掩码窗口、次数、时间与动作。载荷窗口填十六进制，偏移填十进制，时间条件每毫秒 60000 拍。点“应用策略”后才可开始采集。选择“端点统计 · 100 ms”只上传统计。端点监视须指定总线地址、非零端点和方向。统计表显示最近 256 条。详见[事件说明](../docs/watch.md)。
 
-AI 联调新增 editor on/off、watchEvent、applyEvent、stats on/off。切换事件类型前要打开编辑器并显示匹配条件页。原 event 命令仍定位等时事件。动态更新和自动分段使用命令行。
+AI 联调用 `stats on/off` 切换统计表，`event` 命令定位等时事件。动态更新和自动分段使用命令行。
 
 ## 抓包
 
 1. 领航者底板 USB_Slave Type-C 接采集电脑。J4 USB3300 监听时 JP1 保持断开。重启前让 J4 模块两口都空置。等到监听器进入非驱动模式后再连接被测总线。
-2. 确认右上角已连接。“监听”选择被测总线速率，FS 12 Mb/s 或 HS 480 Mb/s，默认 HS。切速前先停止录制。选 **RAW** 采集原包，或选 **FILTER** 再选预设。默认预设仅无损压缩 NAK 轮询。要保留 SOF 时序，请关闭 SOF 汇总。截短的长包只保留首尾各 14 字节载荷。详见[硬件策略](../docs/filter.md)。
+2. 确认右上角已连接。“监听”选择被测总线速率，FS 12 Mb/s 或 HS 480 Mb/s，默认 HS。切速前先停止录制。选 **RAW** 采集原包，或选 **FILTER → 采集策略** 并应用预设。默认预设仅无损压缩 NAK 轮询。要保留 SOF 时序，请关闭 SOF 汇总。截短的长包只保留首尾各 14 字节载荷。详见[硬件策略](../docs/filter.md)。
 3. 单击“开始采集”或按 F5。要抓枚举，先开始再接被测设备。单击“停止”或按 F6 可提前结束，等待左下角显示“已保存”。停止会排空 DMA 和校验最后一个块，空闲时可能需要约一秒。RAW 时长上限 1 小时，FILTER 上限 12 小时，持续满负荷性能尚未验证。
 4. 默认自动保存到当前用户“文档”下的 `USB Scope`，可以用“保存位置”更改。每次生成一个新文件。仅收到完整结束块并校验成功后才将 `.partial` 改为 `.uba`。FS 需要 CAP2 bit6 和配套固件，详见[速率说明](../docs/speed.md)。桌面程序需要 CAP2 bit1 的 STOP 支持，FILTER 还需 bit4，事件扩展另需 bit5。请勿让多个程序同时占用 USB0。
 
@@ -90,9 +133,9 @@ AI 联调新增 editor on/off、watchEvent、applyEvent、stats on/off。切换�
 
 显示过滤 `inferred` 只显示依靠上位机宽松时序推断令牌关联的包。分析器积压时可在录制结束后重新打开原始归档，离线回放不受实时队列长度限制。
 
-**枚举触发**　选 FILTER 和“枚举 · 读取描述符时触发”，再点开始。枚举时命中 `80 06` 的 SETUP 请求可触发保留，PL 从命中令牌起计时约一秒后停止。归档完成后用“定位触发 R1”查看前后包，或用显示过滤 `trigger` 只看当前页的触发令牌。多条规则从上到下首条生效。AI 联调依次用 `mode=filter`、`preset=enum`、`start`，结束后可用 `trigger` 定位。
+**枚举触发**　在 FILTER 的采集策略中应用“枚举 · 读取描述符时触发”，再点开始。枚举时命中 `80 06` 的 SETUP 请求可触发保留，PL 从命中令牌起计时约一秒后停止。归档完成后用“定位触发 R1”查看前后包，或用显示过滤 `trigger` 只看当前页的触发令牌。多条规则从上到下首条生效。AI 联调依次用 `mode=filter`、`preset=enum`、`start`，结束后可用 `trigger` 定位。
 
-Qt 和命令行共用[预设表](../usbana/presets.json)，可直接编辑单行 JSON，开始采集后锁定。AI 联调通过 `hardware` 输入策略。下方 Filter 只筛选已采集的包。显示层可用 `check=PL_OK` 定位已截短的数据。PCAPNG 为截短包导出连续前缀并保留原长度。
+Qt 和命令行共用[预设表](../usbana/presets.json)，可在策略管理页粘贴 JSON，开始采集后锁定。AI 联调通过 `hardware` 输入策略。下方 Filter 只筛选已采集的包。显示层可用 `check=PL_OK` 定位已截短的数据。PCAPNG 为截短包导出连续前缀并保留原长度。
 
 用 Ctrl+O 打开或拖入 UBA1、UBA2 文件。点击包行查看字段、关联的 Token 和 HEX。横轴为包的相对时间，图中为当前页符合过滤条件的包密度。点击图形跳到对应位置。时间单位为毫秒，Δ 是相邻原始包起始时刻的差值，单位为微秒。屏幕上的相邻行可能隔着被筛掉的包。
 
@@ -303,10 +346,12 @@ USB_SCOPE_GUI_EXE="$USB_SCOPE_EXE" python3 -m unittest discover -s tests
 
 设置 `USB_SCOPE_UAC_DIR` 为存有两份约定 UAC 实测归档的目录，可额外验证播放和录音。测试将导出文件放入临时目录，并校验原始文件未变化。
 
+设置 `USB_SCOPE_CONTROL_DIR` 指向包含 `captures/` 和 `triggers/` 的解压目录，可运行 12 份控制传输归档的回放和联调测试。设置 `USB_SCOPE_SCREENSHOTS` 指向已有输出目录，C++ control 测试将保存字段编辑和对比截图。
+
 **C++ 测试**　从仓库根目录执行。USB 测试需要 libusb 开发包，使用临时 sysfs 目录和模拟 USB 调用，覆盖设备筛选、重复设备、打开前重新校验、FS/HS 端点、短读、短写、超时、断连和资源回收。会话测试独立验证归档、采集协议和分析流程。端点配置窗口测试和上述 Python 联调测试使用 Qt 的 offscreen 平台插件。音频测试用 Qt Core 和 Qt Concurrent 验证控制状态、密集缺口、分流选段和异步查询取消。所有测试均可在未连接板卡时运行。
 
 ```bash
-for suite in usb session profile audio; do
+for suite in usb session control profile audio; do
     mkdir -p "build/qt-$suite-tests"
     (cd "build/qt-$suite-tests" && qmake "../../desktop/tests/$suite.pro" && make -j4 && QT_QPA_PLATFORM=offscreen "./test_$suite") || break
 done
@@ -336,6 +381,12 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\desktop\build.ps
 | `session` | 后台采集、文件生命周期和分页 |
 | `scope`、`packetview.h` | 主窗口与业务连接、模型与绘制 |
 | [theme](theme/) | 基础样式、平台字体、图标及工具栏间距 |
+| `controlpipe`、`control/context`、`control/hid`、`control/names` | EP0 生命周期、描述符依据、报告大小和请求解码 |
+| `policy/draft`、`hardware` | 草稿拆分与组合、共享规则优先级、校验及寄存器编码 |
+| `policy/policyeditor`、`policy/retentioneditor`、`policy/watcheditor`、`policy/management` | 组织采集策略页面、编辑条件和采集窗口、导入导出与预演 |
+| `agent/policyactions`、`agent/controlactions` | 采集策略与控制传输联调操作、预期状态校验 |
+| `control/setup`、`control/detail` | 字段掩码与硬件策略映射、按事务归属提取阶段及后续请求 |
+| `control/editor`、`control/panel`、`control/evidence`、`control/compare` | 字段编辑、控制详情、可复用的证据展示和双归档对比 |
 | `scopeagent` | 把控件和 USB 会话状态映射成可验证的联调动作 |
 | `iso/format`、`iso/profile`、`iso/survey` | 基础端点格式、手动配置校验与抓包候选 |
 | `iso/control`、`iso/engine` | EP0 配置、端点生存期、SOF、事务分组与采集边界分发 |
