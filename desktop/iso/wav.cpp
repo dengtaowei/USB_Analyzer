@@ -29,7 +29,7 @@ void write(QFile &file,const QByteArray &data){
     require(file.write(data)==data.size(),"写入失败，请检查磁盘空间");
 }
 }
-QJsonObject exportWav(const Stream &s,u64 hz,QString path,FrameRange range,double gainDb,bool fill){
+QJsonObject exportWav(const Stream &s,u64 hz,QString path,FrameRange range,double gainDb,bool fill,const std::atomic_bool *cancel){
     const auto first=range.begin,end=range.end;
     const auto &a=s.audio.pcm;
     const auto &f=s.fmt;
@@ -69,6 +69,7 @@ QJsonObject exportWav(const Stream &s,u64 hz,QString path,FrameRange range,doubl
                     pad=g.span*f.rate/hz;
                     header(f,(end-first+inserted+pad)*stride);
                     for(u64 n=pad*stride;n;){
+                        require(!cancel || !*cancel,"导出已取消");
                         int count=int(qMin<u64>(n,65536));
                         write(wav,QByteArray(count,f.slot==1?char(128):char(0)));n-=count;
                     }
@@ -80,6 +81,7 @@ QJsonObject exportWav(const Stream &s,u64 hz,QString path,FrameRange range,doubl
             }
         };
         for(int i=a.blockFor(first);i<a.chunks.blocks() && a.starts.at(i)<end;++i){
+            require(!cancel || !*cancel,"导出已取消");
             for(const auto &c:a.chunks.block(i)){
                 const u64 b=qMax(first,c.frame),e=qMin(end,c.frame+c.count);
                 if(b>=e)continue;

@@ -22,7 +22,7 @@ CaptureClient::CaptureClient(std::unique_ptr<Stream> stream,const CapturePolicy 
     :link(std::move(stream)),policy(p){
     require(bool(link),"缺少上传通道");
     link->send(command("CAP2"));
-    auto caps=reply(*link,"CAP2");
+    caps=reply(*link,"CAP2");
     require(!policy.fullSpeed() || (caps&UBA_CAP_FS),"板端不支持 FS，请更新 PL 位流和 PS 镜像");
     require(!policy.summaryMs() || (caps&UBA_CAP_POLL_SUMMARY),"板端尚不支持轮询汇总，请更新 PL 和 PS 或选择无损轮询");
     require(caps&UBA_CAP_STOP,"当前 PS 固件不支持手动停止，请升级 SD 卡镜像");

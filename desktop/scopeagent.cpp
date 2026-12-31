@@ -65,11 +65,14 @@ ScopeAgent::ScopeAgent(QWidget *owner,const ScopeControls &controls)
     });
     connect(new QShortcut(QKeySequence(Qt::Key_Escape),owner),&QShortcut::activated,
             this,[this]{c.toggle->setChecked(false);});
-    bindFilters(); bindCapture(); bindNavigation(); c.control.bind(driver);c.policy.bind(driver);
+    bindFilters(); bindCapture(); bindNavigation(); c.control.bind(driver);c.policy.bind(driver); c.work.bind(driver);
 }
 
 State ScopeAgent::state() const{
     State j=c.session();
+    auto w=c.work.state();
+    for(auto i=w.begin();i!=w.end();++i)j[i.key()]=i.value();
+    j["workspace"]=c.work.mode->isChecked();
     j["canStart"]=c.start->isEnabled();
     j["canStop"]=c.stop->isEnabled();
     j["agentOwned"]=j["busy"].toBool() && !owned.isEmpty() && j["file"].toString()==owned;
@@ -177,7 +180,8 @@ void ScopeAgent::bindFilters(){
     };
     driver.commands["filter"]=[this](const QString &arg,const State &s){
         check(arg.size()<=c.filter->maxLength() && !arg.contains('\n') && !arg.contains('\r'),"无效的单行过滤条件");
-        auto p=action("filter",arg.isEmpty()?"清空过滤框":"输入 Filter 条件",{{"filter",arg},{"valid",true}},{});
+        auto p=action("filter",arg.isEmpty()?"清空过滤框":"输入 Filter 条件",{{"filter",arg}},{});
+        p.defaults={{"valid",true}};
         p.editor=c.filter;p.input=arg;p.settled=filtered;p.requirePixels=s["filter"]!=arg;
         return p;
     };

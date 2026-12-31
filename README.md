@@ -1,5 +1,7 @@
 # USB Analyzer
 
+[无界面仪器与 AI 工作台](docs/analyzer.md) · [仪器 MCP 接口](docs/analyzer-api.md) · [独立验收](docs/analyzer-acceptance.md)
+
 A USB 2.0 protocol analyzer for Zynq-7020 and USB3300. Capture high-speed traffic on the programmable logic, stream it to Windows or Linux over PS USB0, or replay a recording offline with Python.
 
 面向领航者 Zynq-7020 的通用 USB 2.0 协议分析仪。J4 上的 USB3300 被动监听被测链路，PS USB0 用独立的 Type-C 连接向电脑上传。项目包含 FPGA RTL、板端 Linux 采集程序、Windows 和 Linux 接收器和跨平台离线分析工具。

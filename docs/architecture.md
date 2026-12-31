@@ -1,5 +1,7 @@
 # Z7020 通用 USB 协议分析仪
 
+[无界面仪器与 AI 工作台](analyzer.md) · [仪器 MCP 接口](analyzer-api.md) · [独立验收](analyzer-acceptance.md)
+
 [已建立的开发框架、运行方法和验证范围](../README.md)
 
 [交互架构图](architecture.html) · [过滤引擎设计](filters.md) · [FILTER 事务压缩与多规则触发](filter.md)

@@ -5,6 +5,7 @@
 #include <QString>
 #include <QIODevice>
 #include <array>
+#include <functional>
 #include <bitset>
 
 namespace uba {
@@ -88,6 +89,7 @@ struct Boundary {
     BusInterval bus{};
     QVector<PollSummary> polls{};
     u64 spanEnd=0;
+    bool isMetadata()const{return kind==5;}
 };
 struct Decoder {
     Stats s;
@@ -100,6 +102,8 @@ private:
     void packet(Packet &pkt);
     void notice(Boundary &event,const QByteArray &body);
 };
+using PacketWriter=std::function<void(const Packet &)>;
+void exportPcap(const QString &path,u64 hz,const std::function<void(const PacketWriter &)> &source);
 void exportPcap(const QString &path, const QVector<Packet> &packets,
                 const QVector<int> &visible, u64 hz);
 }

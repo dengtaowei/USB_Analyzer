@@ -20,8 +20,12 @@ try {
         if ($LASTEXITCODE) { throw 'qmake failed' }
         & "$MingwBin\mingw32-make.exe" -j6 -f Makefile.Release
         if ($LASTEXITCODE) { throw 'Build failed' }
+        & "$QtBin\qmake.exe" -o Makefile.engine "$PSScriptRoot\UsbScopeEngine.pro" -spec win32-g++ 'CONFIG+=release' 'CONFIG-=debug_and_release'
+        if ($LASTEXITCODE) { throw 'Engine qmake failed' }
+        & "$MingwBin\mingw32-make.exe" -j6 -f Makefile.engine
+        if ($LASTEXITCODE) { throw 'Engine build failed' }
     }
-    Copy-Item -LiteralPath "bin\UsbScope.exe","$PSScriptRoot\Invoke-UsbScope.ps1","$PSScriptRoot\scope_mcp.py","$PSScriptRoot\scope_channel.py" -Destination $dest -Force
+    Copy-Item -LiteralPath "bin\UsbScopeEngine.exe","$PSScriptRoot\analyzer_mcp.py","bin\UsbScope.exe","$PSScriptRoot\Invoke-UsbScope.ps1","$PSScriptRoot\scope_mcp.py","$PSScriptRoot\scope_channel.py" -Destination $dest -Force
     foreach ($name in 'Qt5Core','Qt5Gui','Qt5Widgets','Qt5Network','Qt5Concurrent') {
         Copy-Item -LiteralPath "$QtBin\$name.dll" -Destination $dest -Force
     }

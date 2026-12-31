@@ -14,10 +14,11 @@ public:
     void stop();
     QByteArray receive(); // empty = heartbeat
     void validate(const Stats &stats,const QVector<Boundary> &markers);
+    u64 declaredCapabilities()const{return caps;}
 private:
     std::unique_ptr<Stream> link;
     CapturePolicy policy;
-    u64 run=0;
+    u64 run=0,caps=0;
     bool active=false,stopping=false;
     const char *blockTag() const;
 };

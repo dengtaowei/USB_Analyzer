@@ -51,9 +51,16 @@ class Window:
                 guard["speed"] = s["speed"]
             if "hideNak" in s:
                 guard["hideNak"] = s["hideNak"]
-            for key in ("policyPage", "policyDraft", "triggerSource", "watchEvent"):
+            for key in ("workspace", "aiPackets", "aiCharts", "aiFollow", "policyPage", "policyDraft", "triggerSource", "watchEvent"):
                 if key in s:
                     guard[key] = s[key]
+            if op in ("aiJump", "aiOriginal", "aiBack"):
+                keys = ["aiSession", "aiTask"]
+                if op == "aiJump":
+                    keys.append("aiEvidence")
+                if op == "aiBack":
+                    keys.append("aiArchive")
+                guard.update({key: s[key] for key in keys})
             if "hardware" in s:
                 guard["hardware"] = s["hardware"]
             # Row preview pauses auto-follow before Qt rechecks the guard.

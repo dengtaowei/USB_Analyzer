@@ -20,7 +20,8 @@ class HostTests(unittest.TestCase):
         with patch.object(sys, "platform", "win32"):
             self.assertIs(backend("usb0"), winusb.connect)
             self.assertEqual(scope_channel.endpoint(42), r"\\.\pipe\UsbScope-UI-42")
-            with patch("builtins.open", create=True) as op:
+            with patch("builtins.open", create=True) as op, \
+                    patch.object(scope_channel, "_pipe_available", side_effect=[0, 15]):
                 pipe = op.return_value.__enter__.return_value
                 pipe.write.side_effect = len
                 pipe.read.return_value = b'{"busy":false}\n'
@@ -89,8 +90,16 @@ class HostTests(unittest.TestCase):
             stream = sock.return_value.__enter__.return_value
             stream.recv.side_effect = [b'{"ready":', b'true}\n']
             self.assertTrue(scope_channel.exchange(12, {"op": "trafficQuery"})["ready"])
-            self.assertGreater(stream.settimeout.call_args[0][0], 120)
+            self.assertGreater(stream.settimeout.call_args[0][0], 180)
             stream.sendall.assert_called_once()
+
+    def test_pipe_timeout_before_read(self):
+        pipe = Mock()
+        with patch.object(scope_channel, "_pipe_available", return_value=0), \
+                patch("desktop.scope_channel.time.monotonic", side_effect=[0, 2]):
+            with self.assertRaisesRegex(TimeoutError, "Observe"):
+                scope_channel._pipe_read(pipe, 1024, 1)
+        pipe.read.assert_not_called()
 
 
 class LinuxUsbTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 #pragma once
 #include "agent/policyactions.h"
+#include "agent/workspaceactions.h"
 #include "agent/controlactions.h"
 #include <QtWidgets>
 
@@ -7,6 +8,7 @@ namespace scopeui { struct AudioAction; }
 
 // Explicit view ports. No decoder, archive, USB, or private window access.
 struct ScopeControls {
+    review::WorkspaceActions work;
     review::ControlActions control;
     review::PolicyActions policy;
     QPushButton *start,*stop,*open,*reset,*previous,*next,*toggle,*report;

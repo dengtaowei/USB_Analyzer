@@ -1,5 +1,7 @@
 # USB Scope · Qt 桌面协议分析仪
 
+[无界面仪器与 AI 工作台](../docs/analyzer.md) · [仪器 MCP 接口](../docs/analyzer-api.md) · [独立验收](../docs/analyzer-acceptance.md)
+
 **长时间抓包**　选择 **FILTER → 采集策略**，载入“智能精简 · 保留控制与数据”，检查设置后点“应用策略”。协议分析可搜索轮询汇总，例如 `poll.count >= 100 && ep == 1`。逐次时间测量请选择无损压缩 NAK 或 RAW。详见[过滤与预演](../docs/filter.md)。
 
 
@@ -230,6 +232,7 @@ Ctrl+F 定位过滤框。输入后自动应用，下拉框、复选框与文字�
 
 1. 调用 `scope_observe`，先看窗口图、`controls`、`commands`、当前文件、`busy` 和 `agentOwned`。如果用户在操作或采集，先让出窗口。
 2. 根据观察选择一个 `scope_step`。例如打开归档后可发 `{"op":"filter","value":"token=SETUP data=80:06","expect":{"valid":true}}`。适配器用上一次观察到的状态生成前置条件，窗口在执行前复查。目标不可操作、窗口最小化、有弹窗或前置条件变化时拒绝动作。仅允许停止本轮联调发起的采集。
+   `filter` 默认要求表达式有效。验证非法输入时可传 `{"op":"filter","value":"pid=INVALID","expect":{"valid":false}}`。仅当输入框内容一致、界面判定无效且其余校验通过时，才返回 `valid=false` 和 `checked=true`。
 3. 核对回复中的 `checked`、`review` 和前后两张图片，再决定下一步。失败或断连后重新观察，避免盲目重试。过滤要等结果刷新，开始要等收到上传数据，停止要等收到 LAST 且归档成功。检查失败不代表已执行的操作被撤销。
 4. Qt 做状态检查和控件区域像素对比。区域变化值为 `-1` 表示尺寸变化等原因导致无法逐像素比较。图片是否符合设计、下一步操作以及是否修改代码由连接的 Agent 判断。Qt 不在后台自行调用模型。通过 MCP 观察和操作时客户端会收到窗口图和状态，请按数据保密要求选择客户端。
 
@@ -357,7 +360,7 @@ for suite in usb session control profile audio; do
 done
 ```
 
-**AI 联调**　在窗口中启用后，使用同一用户运行 `python3 -u desktop/scope_mcp.py`。Linux 使用运行时目录下的 Unix 域套接字 `$XDG_RUNTIME_DIR/UsbScope-UI-<PID>`，报告默认保存在 `~/.local/share/Navigator/UsbScope/reviews/`。客户端自动发现时排除已失效的套接字，单次接收超时为 130 秒，覆盖最长 120 秒的查询和回放操作。Windows 仍使用命名管道，PowerShell 客户端仅适用于 Windows。
+**AI 联调**　在窗口中启用后，使用同一用户运行 `python3 -u desktop/scope_mcp.py`。Linux 使用运行时目录下的 Unix 域套接字 `$XDG_RUNTIME_DIR/UsbScope-UI-<PID>`，报告默认保存在 `~/.local/share/Navigator/UsbScope/reviews/`。客户端自动发现时排除已失效的套接字，整条回执的等待上限为 190 秒，覆盖最长 180 秒的工作台回放和截图开销。超时后请重新观察当前状态，避免重复操作。Windows 仍使用命名管道，PowerShell 客户端仅适用于 Windows。
 
 ### Windows
 

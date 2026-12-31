@@ -5,9 +5,10 @@ import os
 import posixpath
 import socket
 import sys
+import time
 
-# Qt allows up to 120 s for a query or replay. Match Invoke-UsbScope.ps1.
-REPLY_TIMEOUT = 130
+# Longest Qt workspace action is 180 s. Allow time for the two screenshots.
+REPLY_TIMEOUT = 190
 MAX_REPLY = 48 * 1024 * 1024
 
 
@@ -60,6 +61,34 @@ def _reply(read):
     return json.loads(data)
 
 
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("No UI reply. Observe the window before retrying the action.")
+    return left
+
+
+def _pipe_available(pipe):
+    # Only request bytes already queued by the server. A synchronous ReadFile
+    # on an empty named pipe otherwise has no application-level time limit.
+    import ctypes
+    import msvcrt
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(pipe.fileno()))
+    available = ctypes.c_ulong()
+    if not ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+        raise ctypes.WinError()
+    return available.value
+
+
+def _pipe_read(pipe, size, deadline):
+    while True:
+        left = _remaining(deadline)
+        available = _pipe_available(pipe)
+        if available:
+            return pipe.read(min(size, available))
+        time.sleep(min(left, .02))
+
+
 def exchange(pid, request):
     wire = (json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8")
     if len(wire) > 160 * 1024:
@@ -69,8 +98,16 @@ def exchange(pid, request):
             client.settimeout(REPLY_TIMEOUT)
             client.connect(endpoint(pid))
             client.sendall(wire)
-            return _reply(client.recv)
+            deadline = time.monotonic() + REPLY_TIMEOUT
+            def receive(size):
+                client.settimeout(_remaining(deadline))
+                return client.recv(size)
+            try:
+                return _reply(receive)
+            except socket.timeout as error:
+                raise TimeoutError("No UI reply. Observe the window before retrying the action.") from error
     with open(endpoint(pid), "r+b", buffering=0) as pipe:
         if pipe.write(wire) != len(wire):
             raise OSError("Short command write")
-        return _reply(pipe.read)
+        deadline = time.monotonic() + REPLY_TIMEOUT
+        return _reply(lambda n: _pipe_read(pipe, n, deadline))

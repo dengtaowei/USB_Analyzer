@@ -1,4 +1,6 @@
 #include "scope.h"
+#include "instrumentlock.h"
+#include "workspace/view.h"
 #include "policy/policyeditor.h"
 #include "control/evidence.h"
 #include "theme/theme.h"
@@ -44,6 +46,8 @@ QHBoxLayout *bar(QVBoxLayout *column,QString name,int x,int y){
 }
 class Scope final:public QMainWindow {
     const Services services;
+    Workspace *investigation=new Workspace;
+    QPushButton *switchMode=button("AI 工作台","agent");
     PacketTable model;
     QTableView *table=new QTableView;
     Timeline *graph=new Timeline(&model);
@@ -176,12 +180,21 @@ void Scope::layoutUi(){
     auto head=bar(column,"head",18,10);
     auto mark=text("");mark->setPixmap(windowIcon().pixmap(31,31));head->addWidget(mark);
     head->addWidget(text("USB Scope","brand"));head->addSpacing(8);
-    head->addWidget(text("USB 2.0  协议分析仪","sub"));head->addSpacing(14);
+    switchMode->setCheckable(true);head->addWidget(switchMode);
     actionText->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     head->addWidget(actionText,1);
     head->addWidget(device);head->addSpacing(6);head->addWidget(text("PL  /  USB3300    ·    PS  /  USB0","sub"));
     head->addSpacing(8);head->addWidget(report);head->addWidget(agentToggle);
-    auto body=new QVBoxLayout;body->setContentsMargins(12,11,12,8);body->setSpacing(9);column->addLayout(body,1);
+    auto modes=new QStackedWidget;
+    auto manual=new QWidget;
+    column->addWidget(modes,1);
+    modes->addWidget(manual);modes->addWidget(investigation);
+    connect(switchMode,&QPushButton::toggled,this,[=](bool ai){
+        modes->setCurrentIndex(ai?1:0);
+        switchMode->setText(ai?"返回 Manual":"AI 工作台");
+        setAcceptDrops(!ai);
+    });
+    auto body=new QVBoxLayout(manual);body->setContentsMargins(12,11,12,8);body->setSpacing(9);
     auto tools=bar(body,"toolbar",12,9);
     tools->setSpacing(Theme::toolbarSpacing());
     mode->addItems({"RAW","FILTER"});
@@ -367,6 +380,9 @@ void Scope::layoutUi(){
 // Wire the independent UI test adapter to the same controls a user sees.
 void Scope::bindAgent(){
     ScopeControls c;
+    c.work={switchMode,investigation->jump,investigation->back(),investigation->original,investigation->charts,
+            investigation->follow,investigation->sessions,investigation->tasks,investigation->evidence,
+            [this]{return investigation->describe();}};
     c.start=go;c.stop=stop;c.open=open;c.reset=reset;c.previous=prev;c.next=next;
     c.speed=speed;c.mode=mode;c.pid=pid;c.address=addr;c.endpoint=ep;c.duration=duration;
     c.filter=expr;c.hideSof=hide;c.errors=onlyBad;c.follow=follow;
@@ -538,9 +554,9 @@ void Scope::bind(){
         if(!s.isEmpty()){dir=s;QSettings().setValue("captureDir",dir);folder->setToolTip(dir);message("保存到 "+dir);}
     });
     connect(save,&QPushButton::clicked,this,&Scope::savePcap);
-    connect(new QShortcut(QKeySequence("Ctrl+F"),this),&QShortcut::activated,this,[=]{expr->setFocus();expr->selectAll();});
-    connect(new QShortcut(QKeySequence("F5"),this),&QShortcut::activated,go,&QPushButton::click);
-    connect(new QShortcut(QKeySequence("F6"),this),&QShortcut::activated,stop,&QPushButton::click);
+    connect(new QShortcut(QKeySequence("Ctrl+F"),this),&QShortcut::activated,this,[=]{if(switchMode->isChecked())return;expr->setFocus();expr->selectAll();});
+    connect(new QShortcut(QKeySequence("F5"),this),&QShortcut::activated,this,[this]{if(!switchMode->isChecked())go->click();});
+    connect(new QShortcut(QKeySequence("F6"),this),&QShortcut::activated,this,[this]{if(!switchMode->isChecked())stop->click();});
     folder->setToolTip(dir);go->setToolTip("开始并自动保存至 .uba   F5");stop->setToolTip("通知 PS 停止并收完最后一个块   F6");
     save->setToolTip("导出当前页符合 Filter 的包   Ctrl+E");
 }
@@ -555,7 +571,9 @@ void Scope::refreshDevice(){
     case Status::Offline: device->setText("○  仅离线分析");break;
     }
     device->setStyleSheet(status==Status::Ready?"color:#65ead3":"color:#ffcf91");
-    go->setEnabled(status==Status::Ready && !editing());
+    const bool occupied=status==Status::Ready && InstrumentLock::busy();
+    if(occupied)device->setText("●  采集器已占用");
+    go->setEnabled(status==Status::Ready && !editing() && !occupied);
 }
 void Scope::setState(){
     const bool ready=!busy && !editing();
@@ -583,6 +601,7 @@ void Scope::message(QString s,bool error){
 }
 void Scope::start(){
     if(busy || editing())return;
+    if(InstrumentLock::busy()){message("采集器正由其他任务使用，请先停止或接管",true);return;}
     if(!QDir().mkpath(dir)){message("无法创建归档目录，请重新选择保存位置",true);return;}
     int i=mode->currentIndex();
     auto name=QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+"-"+speed->currentData().toString()+(i?"-filter.uba":"-raw.uba");

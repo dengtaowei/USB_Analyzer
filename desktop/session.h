@@ -7,6 +7,8 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <QMap>
+#include <tuple>
 
 namespace uba {
 struct Bookmark {qint64 offset; Decoder state; u64 trailingNak=0;};
@@ -14,8 +16,24 @@ struct Job {
     QString path;
     int ms=0; // 0 = replay
     CapturePolicy policy{};
+    bool digest=false;
+};
+struct LiveTraffic {
+    using Endpoint=std::tuple<int,int,int>; // address, endpoint, token PID
+    QMap<Endpoint,u64> bytes;
+    u64 total=0,ms=0,firmwareCaps=0;
+    void accept(const QVector<Packet> &batch){
+        for(const auto &p:batch){
+            const auto n=p.payloadSize();
+            if(n<=0)continue;
+            bytes[{p.addr,p.ep,p.token}]+=n;
+            total+=n;
+        }
+    }
 };
 struct Update {
+    LiveTraffic traffic;
+    QString sha256;
     u64 trailingNak=0;
     QVector<Packet> rows;
     Stats stats;

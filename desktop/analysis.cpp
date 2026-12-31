@@ -22,7 +22,7 @@ void dispatchBatch(PacketSink &sink,const QVector<Packet> &packets,
     for(const auto &m:markers){
         while(i<m.before)sink.accept(packets[i++],hz);
         if(m.bus.kind)sink.busInterval(m.bus);
-        if(m.kind==5)sink.metadata(m.seq,m.tick,m.body);
+        if(m.isMetadata())sink.metadata(m.seq,m.tick,m.body);
         else{
             sink.boundary(m.seq,m.tick,m.kind);
             for(const auto &row:m.polls)sink.polling(row,hz);

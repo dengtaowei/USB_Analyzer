@@ -20,7 +20,8 @@ $op = switch ($Action) {
     'loadStreams' { 'loadStreams' }
     'setStreams'  { 'setStreams' }
     default {
-        $named = @('triggerSource','applyPolicy','watchEvent','controlTransfer','controlStage','nextControl','setupTrigger','previewSetup','exportControl',
+        $named = @('aiFollow','aiCharts','aiSession','aiTask','aiEvidence','aiJump','aiOriginal','aiBack',
+                   'triggerSource','applyPolicy','watchEvent','controlTransfer','controlStage','nextControl','setupTrigger','previewSetup','exportControl',
                    'audioRange','audioViewport','audioChannel','audioOrigin','audioScale','audioLow','audioGain',
                    'audioLoop','audioPlay','audioLocate','exportWav','exportGainWav','exportFilledWav')
         if ($Action -in $named) { $named | Where-Object { $_ -eq $Action } }
@@ -42,7 +43,7 @@ try {
     $pipe.Flush()
     $reader = [IO.StreamReader]::new($pipe, $encoding)
     $read = $reader.ReadLineAsync()
-    if (-not $read.Wait(130000)) { throw 'No reply from the UI. Check status before retrying.' }
+    if (-not $read.Wait(190000)) { throw 'No reply from the UI. Check status before retrying.' }
     if (-not $read.Result) { throw 'UI disconnected or action cancelled.' }
     $result = $read.Result | ConvertFrom-Json
     if ($result.error) { throw "$($result.error) $($result.reviewDir) $($result.review.id)" }

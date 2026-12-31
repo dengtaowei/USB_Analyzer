@@ -1,8 +1,11 @@
 #include "session.h"
+#include "fileerror.h"
+#include "instrumentlock.h"
 #include "captureclient.h"
 #include <QtEndian>
 #include <QFile>
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <algorithm>
 
@@ -55,13 +58,19 @@ void Session::work(){
     bool requested=false;
     int progress=0,displayPage=0;
     QVector<Packet> fresh;
+    LiveTraffic traffic;
+    QCryptographicHash digest(QCryptographicHash::Sha256);
     QString failure;
+    InstrumentLock instrument;
     std::unique_ptr<CaptureClient> client;
     auto publish=[&](bool final){
         std::lock_guard<std::mutex> lock(guard);
         if(!ready || pending.page!=displayPage) pending.rows=std::move(fresh);
         else pending.rows+=fresh;
         fresh.clear();
+        pending.traffic=traffic;
+        if(final && job.digest && !live && failure.isEmpty() && !requested)
+            pending.sha256=QString::fromLatin1(digest.result().toHex());
         pending.stats=decoder.s;pending.percent=progress;pending.page=displayPage;
         pending.trailingNak=marks.isEmpty()?0:marks.at(displayPage).trailingNak;
         pending.stopped=requested;pending.finished=final;pending.error=failure;
@@ -72,12 +81,16 @@ void Session::work(){
     try {
         QFile f(live?job.path+".partial":job.path);
         if(live){
-            require(!QFile::exists(job.path),"目标归档已经存在");
+            require(!QFile::exists(job.path),"目标归档已经存在 "+job.path);
             require(bool(openLink),"未配置上传通道");
+            instrument.acquire();
             client=std::make_unique<CaptureClient>(openLink(),job.policy);
-            require(f.open(QIODevice::WriteOnly|QIODevice::NewOnly),f.errorString());
+            traffic.firmwareCaps=client->declaredCapabilities();
+            if(!f.open(QIODevice::WriteOnly|QIODevice::NewOnly))throw fileFailure(f,"无法创建采集文件");
             client->start(job.ms,QDateTime::currentMSecsSinceEpoch());
-        } else require(f.open(QIODevice::ReadOnly),f.errorString());
+        } else if(!f.open(QIODevice::ReadOnly)){
+            throw fileFailure(f,"无法打开归档");
+        }
         QElapsedTimer timer;timer.start();
         qint64 nextUpdate=60,deadline=job.ms+15000,nextSnapshot=500;
         QVector<Boundary> markers;
@@ -99,6 +112,7 @@ void Session::work(){
             } else {
                 if(stop) {requested=true;break;}
                 b=readBlock(f);
+                if(job.digest)digest.addData(b);
                 progress=int(100.0*f.pos()/qMax<qint64>(1,f.size()));
             }
             // A page starts at a verified block boundary. Keep only the token
@@ -109,7 +123,9 @@ void Session::work(){
                 decoder.block(b,batch,&markers);
                 if(live){
                     client->validate(decoder.s,markers);
-                    require(f.write(b)==b.size(),"写入失败，请检查磁盘空间");
+                    if(f.write(b)!=b.size())throw fileFailure(f,"写入失败，请检查磁盘空间");
+                    traffic.accept(batch);
+                    traffic.ms=u64(timer.elapsed());
                 }
             }catch(...){
                 decoder=before; // never publish counters from an uncommitted block
@@ -143,9 +159,9 @@ void Session::work(){
             }
         }
         if(live) {
-            require(f.flush(),"归档刷新失败");
+            if(!f.flush())throw fileFailure(f,"归档刷新失败");
             f.close();
-            require(f.rename(job.path),"无法完成归档，已保留 .partial");
+            if(!f.rename(job.path))throw fileFailure(f,"无法完成归档，已保留");
         } else if(!requested) require(f.atEnd(),"结束标记之后仍有多余数据");
         if(!requested) progress=100;
     } catch(const Failure &e) {
@@ -153,6 +169,7 @@ void Session::work(){
     } catch(const std::exception &e){failure=QString::fromLocal8Bit(e.what());}
     finalStats=decoder.s;
     client.reset();
+    instrument.release();
     observers.finish(failure.isEmpty() && decoder.s.last);
     publish(true);
 }

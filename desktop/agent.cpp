@@ -139,11 +139,17 @@ void Agent::finish(QString error){
     const auto &request=step->request;
     const QString op=request["op"].toString(),label=plan.label.isEmpty()?op:plan.label;
     auto after=observe(window,controls,status());
+    auto extra=request["expect"].toObject();
+    for(auto it=plan.defaults.constBegin();it!=plan.defaults.constEnd();++it){
+        if(plan.expected.contains(it.key()))continue;
+        const auto custom=extra.value(it.key());
+        plan.expected.insert(it.key(),custom.type()==it.value().type()?extra.take(it.key()):it.value());
+    }
     QStringList failures;
     if(!error.isEmpty())failures<<error;
     else {
         failures+=mismatches(after.state,plan.expected);
-        failures+=mismatches(after.state,request["expect"].toObject());
+        failures+=mismatches(after.state,extra);
     }
     auto visibleTarget=plan.resultTarget.isEmpty() || !error.isEmpty()?plan.target:plan.resultTarget;
     auto visual=compare(step->before,after,visibleTarget,plan.requirePixels && error.isEmpty(),failures);

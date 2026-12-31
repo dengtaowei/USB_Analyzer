@@ -1,5 +1,6 @@
 #include "control/context.h"
 #include "protocol.h"
+#include "fileerror.h"
 #include "uba_contract.h"
 #include "metadata.h"
 #include <QtEndian>
@@ -272,19 +273,23 @@ void Decoder::block(const QByteArray &buf,QVector<Packet> &out,QVector<Boundary>
 }
 
 void exportPcap(const QString &path,const QVector<Packet> &packets,const QVector<int> &visible,u64 hz) {
+    exportPcap(path,hz,[&](const PacketWriter &write){
+        for(int i:visible)write(packets[i]);
+    });
+}
+void exportPcap(const QString &path,u64 hz,const std::function<void(const PacketWriter &)> &source){
     QSaveFile f(path);
-    require(f.open(QIODevice::WriteOnly),f.errorString());
+    if(!f.open(QIODevice::WriteOnly))throw fileFailure(f,"无法创建 PCAPNG");
     QDataStream d(&f); d.setByteOrder(QDataStream::LittleEndian);
     d<<u32(0x0a0d0d0a)<<u32(28)<<u32(0x1a2b3c4d)<<quint16(1)<<quint16(0)<<u64(-1)<<u32(28);
     d<<u32(1)<<u32(32)<<quint16(288)<<quint16(0)<<u32(65535)<<quint16(9)<<quint16(1)<<u32(9)<<u32(0)<<u32(32);
-    for(int i:visible) {
-        auto &p=packets[i];
+    source([&](const Packet &p){
         u64 ns=p.tick/hz*1000000000ULL+((p.tick%hz)*1000000000ULL+hz/2)/hz;
         u32 n=p.raw.size(),pad=(-n)&3,len=32+n+pad;
         d<<u32(6)<<len<<u32(0)<<u32(ns>>32)<<u32(ns)<<n<<u32(p.wireSize());
         d.writeRawData(p.raw.constData(),int(n));
         d.writeRawData("\0\0\0",int(pad)); d<<len;
-    }
-    require(d.status()==QDataStream::Ok && f.commit(),"无法保存 PCAPNG");
+    });
+    if(d.status()!=QDataStream::Ok || !f.commit())throw fileFailure(f,"无法保存 PCAPNG");
 }
 }

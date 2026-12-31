@@ -12,6 +12,7 @@ namespace review {
 struct Plan {
     QString target,label,resultTarget;
     QJsonObject expected;
+    QJsonObject defaults; // Only these checks may be replaced by a typed caller expectation.
     std::function<void()> apply;
     std::function<bool(const QJsonObject &)> settled;
     std::function<void()> prepare;
