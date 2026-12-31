@@ -334,6 +334,7 @@ class WorkspaceTests(Rig, ScopeGuiTest):
         self.call("view_open")
         self.window.call("scope_observe", {})
         self.step("workspace", "on", aiManual=False)
+        self.step("aiFollow", "on", aiFollow=True)
         self.proc.terminate()
         self.proc.wait()
         main, live = self.home/"workspace.json", self.home/"activity.json"
@@ -342,16 +343,26 @@ class WorkspaceTests(Rig, ScopeGuiTest):
         self.assertEqual((history["schema_version"], update["schema_version"]), (1, 1))
         self.assertEqual(update["revision"], history["revision"])
 
-        def publish(data, expected):
-            temp = live.with_suffix(".tmp")
+        def publish(path, data, expected, error=None):
+            temp = path.with_suffix(".tmp")
             temp.write_text(json.dumps(data))
-            temp.replace(live)
+            temp.replace(path)
             time.sleep(.65)  # two independent 285 ms display refreshes
             state = exchange(self.window.pid, {"op": "status"})
             self.assertEqual(state["aiManual"], expected)
+            if error:
+                self.assertIn(error.name, state["aiWorkspaceError"])
+            else:
+                self.assertEqual(state["aiWorkspaceError"], "")
+            return state["aiMessage"]
 
-        publish(dict(update, revision="another snapshot", manual=True), False)
-        publish(dict(update, manual=True), True)
-        publish(dict(update, schema_version=500, manual=False), True)
-        publish(dict(update, manual=False), False)
+        publish(live, dict(update, revision="another snapshot", manual=True), False)
+        missing = dict(op="view_locate", revision="missing", archive_id="missing")
+        notice = publish(live, dict(update, manual=True, focus=missing), True)
+        self.assertIn("无法定位", notice)
+        publish(live, dict(update, schema_version=500, manual=False), True, live)
+        self.assertEqual(publish(live, dict(update, manual=False), False), notice)
+        publish(main, dict(history, schema_version=500), False, main)
+        publish(live, dict(update, manual=True), False, main)
+        self.assertEqual(publish(main, history, True), notice)
         self.assertEqual(json.loads(main.read_bytes()), history)

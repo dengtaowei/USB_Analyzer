@@ -128,7 +128,12 @@ Workspace::Workspace(){
     top->addWidget(instrument,1);top->addWidget(charts);top->addWidget(follow);top->addWidget(stop);top->addWidget(manual);
     stop->setObjectName("stop");jump->setObjectName("go");
     layout->addWidget(chart);
-    layout->addWidget(stack,1);layout->addWidget(message);
+    layout->addWidget(stack,1);
+    auto footer=new QHBoxLayout;
+    layout->addLayout(footer);
+    footer->addWidget(snapshotError);footer->addWidget(message,1);
+    snapshotError->setTextFormat(Qt::PlainText);
+    snapshotError->hide();
     message->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     auto home=new QWidget;stack->addWidget(home);stack->addWidget(packets);stack->addWidget(board);
     auto column=new QVBoxLayout(home);column->setContentsMargins(0,0,0,0);
@@ -368,10 +373,21 @@ void Workspace::reload(){
 }
 void Workspace::readWorkspace(){
     using Change=WorkspaceReader::Change;
-    const auto change=reader.refresh();
+    Change change;
+    try{change=reader.refresh();}
+    catch(const Failure &e){
+        snapshotError->setText(e.text);
+        snapshotError->show();
+        return;
+    }
     if(change==Change::Unavailable){
         instrument->setText("等待 Analyzer Engine");stop->setEnabled(false);manual->setEnabled(false);
         manual->setText("人工接管");refresh();return;
+    }
+    // Only a successful snapshot read resolves this error. Keep operator notices intact.
+    if(!snapshotError->text().isEmpty()){
+        snapshotError->clear();
+        snapshotError->hide();
     }
     manual->setEnabled(port.online());
     if(change==Change::Unchanged)return;
@@ -407,6 +423,8 @@ Json Workspace::describe()const{
     j["aiEvidenceCount"]=evidence->count();
     j["aiActive"]=state.active;
     j["aiManual"]=state.manual;
+    j["aiWorkspaceError"]=snapshotError->text();
+    j["aiMessage"]=message->text();
     return j;
 }
 }

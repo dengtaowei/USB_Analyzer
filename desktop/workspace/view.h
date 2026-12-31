@@ -12,7 +12,7 @@ class Workspace final:public QWidget {
     Chart *chart;
     ChartBoard *board;
     void showCharts(bool enabled,bool published=false);
-    QLabel *instrument=new QLabel,*message=new QLabel;
+    QLabel *instrument=new QLabel,*message=new QLabel,*snapshotError=new QLabel;
     QTextBrowser *analysis=new QTextBrowser,*notes=new QTextBrowser;
     QPlainTextEdit *operations=new QPlainTextEdit,*parameters=new QPlainTextEdit;
     QProgressBar *progress=new QProgressBar;
